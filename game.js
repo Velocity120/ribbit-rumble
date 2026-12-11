@@ -46,13 +46,16 @@
   };
 
   // ---------- settings ----------
-  RR.DEFAULT_MAP = { jump: 0, grab: 2, fire: 7, drop: 1, crouch: 6, taunt: 3, pause: 9 };
+  // default pad layout: A jump, X shoot/use, Y grab/throw, B croak, LB strafe, RB ragdoll, Menu pause (crouch = hold down)
+  RR.DEFAULT_MAP = { jump: 0, fire: 2, grab: 3, taunt: 1, strafe: 4, ragdoll: 5, pause: 9 };
+  RR.MAP_VERSION = 2;
   RR.DEFAULT_SETTINGS = {
     master: 8, music: 5, sfx: 9,        // 0..10
     shake: true, vibration: true, fullscreen: false,
     perfMode: false, safeArea: 0,       // safe area in percent (0..10)
     showFps: false, resolution: 'AUTO', // AUTO | 720P | 1080P
-    map: { jump: 0, grab: 2, fire: 7, drop: 1, crouch: 6, taunt: 3, pause: 9 }
+    mapVer: 2,
+    map: { jump: 0, fire: 2, grab: 3, taunt: 1, strafe: 4, ragdoll: 5, pause: 9 }
   };
   var SKEY = 'ribbit-rumble-settings-v1';
   RR.settings = {};
@@ -61,9 +64,10 @@
     var d = RR.DEFAULT_SETTINGS, k;
     RR.settings = {};
     for (k in d) RR.settings[k] = (s[k] !== undefined && typeof s[k] === typeof d[k]) ? s[k] : d[k];
-    var m = {};
-    for (k in RR.DEFAULT_MAP) m[k] = (s.map && typeof s.map[k] === 'number') ? s.map[k] : RR.DEFAULT_MAP[k];
-    RR.settings.map = m;
+    // a mapping saved with an older layout is replaced by the current defaults
+    var m = {}, old = s.mapVer !== RR.MAP_VERSION;
+    for (k in RR.DEFAULT_MAP) m[k] = (!old && s.map && typeof s.map[k] === 'number') ? s.map[k] : RR.DEFAULT_MAP[k];
+    RR.settings.map = m; RR.settings.mapVer = RR.MAP_VERSION;
     return RR.settings;
   };
   RR.saveSettings = function () { RR.storage.set(SKEY, RR.settings); };
@@ -504,7 +508,7 @@
   function isOneWay(t) { return t === ONEWAY || t === FALLP; }
   RR.isSolidTile = isSolid; RR.isOneWayTile = isOneWay;
 
-  RR.blankInput = function () { return { mx: 0, my: 0, jump: false, grab: false, fire: false, drop: false, crouch: false, taunt: false }; };
+  RR.blankInput = function () { return { mx: 0, my: 0, jump: false, grab: false, fire: false, drop: false, crouch: false, taunt: false, strafe: false, ragdoll: false, pitch: 0 }; };
   var BLANK = RR.blankInput();
 
   // ------------------------------------------------------------------ World
@@ -636,7 +640,7 @@
       idx: this.players.length, name: cfg.name || ('P' + (this.players.length + 1)), color: cfg.color || 0, skin: cfg.skin || 0, hat: cfg.hat || 0,
       bot: !!cfg.bot, diff: cfg.diff === undefined ? 1 : cfg.diff,
       x: 0, y: 0, w: 10, h: STAND_H, vx: 0, vy: 0, face: 1, ground: false, gtile: 0, plat: null, drop: 0,
-      coyote: 0, jumpBuf: 0, jumping: false, crouch: false, slide: 0, stun: 0, dead: false, deadT: 0, held: null,
+      coyote: 0, jumpBuf: 0, jumping: false, crouch: false, slide: 0, stun: 0, rag: false, ragT: 0, dead: false, deadT: 0, held: null,
       inp: RR.blankInput(), prev: RR.blankInput(), aimUp: false, croakT: 0, swingT: 0, fireT: 0, throwT: 0, landT: 0,
       rot: 0, teleCd: 0, anim: 0, tongue: null, cause: '',
       stats: cfg.stats || { kills: 0, deaths: 0, selfKO: 0, shots: 0, croaks: 0, throws: 0, air: 0, wins: 0 }
@@ -649,7 +653,7 @@
     p.face = sp.x < COLS * T / 2 ? 1 : -1;
   };
   W.revive = function (p, sp) {
-    p.dead = false; p.deadT = 0; p.h = STAND_H; p.w = 10; p.crouch = false; p.slide = 0; p.stun = 0; p.rot = 0; p.held = null;
+    p.dead = false; p.deadT = 0; p.h = STAND_H; p.w = 10; p.crouch = false; p.slide = 0; p.stun = 0; p.rag = false; p.ragT = 0; p.rot = 0; p.held = null;
     this.placePlayer(p, sp);
   };
   W.aliveCount = function () { var n = 0, i; for (i = 0; i < this.players.length; i++) if (!this.players[i].dead) n++; return n; };
@@ -667,25 +671,39 @@
     if (p.tongue && --p.tongue.t <= 0) p.tongue = null;
     if (p.dead) { this.updateBody(p); this.copyPrev(p); return; }
 
-    var stunned = p.stun > 0;
+    // voluntary ragdoll (toggle): go limp, drop what you hold, keep your momentum; press again to get up
+    var ragP = raw.ragdoll && !prev.ragdoll && !this.frozen;
+    if (p.rag) { p.ragT++; if (ragP && p.ragT > 8) { p.rag = false; if (p.stun <= 0) p.rot = 0; } }
+    else if (ragP && p.stun <= 0) {
+      p.rag = true; p.ragT = 0; p.slide = 0; p.swingT = 0;
+      if (p.held) this.releaseHeld(p, p.vx * 0.6, -1.5);
+      this.sfx('thud', p.x);
+    }
+    var stunned = p.stun > 0 || p.rag;
     var tauntP = raw.taunt && !prev.taunt;
     if (tauntP && p.croakT <= 0 && !stunned) {
       p.croakT = 28; p.stats.croaks++;
-      this.sfx('croak', p.x, 0.8 + p.idx * 0.13);
+      this.sfx('croak', p.x, (0.8 + p.idx * 0.13) * (1 + 0.7 * RR.clamp(raw.pitch || 0, 0, 1)));
     }
     if (this.frozen || stunned) inp = BLANK;
     var jumpP = inp.jump && !prev.jump, grabP = inp.grab && !prev.grab, fireP = inp.fire && !prev.fire, dropP = inp.drop && !prev.drop;
     if (this.frozen) { jumpP = grabP = fireP = dropP = false; }
 
-    if (stunned) { p.stun--; p.rot += p.vx * 0.14 + 0.08; if (p.stun === 0) p.rot = 0; }
-    if (!stunned && p.slide <= 0 && Math.abs(inp.mx) > 0.3) p.face = inp.mx > 0 ? 1 : -1;
+    if (stunned) {
+      if (p.stun > 0) p.stun--;
+      if (p.rag && p.stun <= 0 && p.ground) p.rot += (Math.round(p.rot / Math.PI) * Math.PI + Math.PI / 2 - p.rot) * 0.25;
+      else p.rot += p.vx * 0.14 + 0.08;
+      if (p.stun === 0 && !p.rag) p.rot = 0;
+    }
+    // holding strafe locks the facing direction
+    if (!stunned && p.slide <= 0 && !inp.strafe && Math.abs(inp.mx) > 0.3) p.face = inp.mx > 0 ? 1 : -1;
     p.aimUp = inp.my < -0.6 && !p.crouch;
 
     // crouch & slide
-    var wantCrouch = inp.crouch && p.ground;
+    var wantCrouch = (inp.crouch && p.ground) || p.rag;
     if (wantCrouch && !p.crouch) {
       p.crouch = true; setHeight(p, CROUCH_H);
-      if (Math.abs(p.vx) > 1.7) { p.slide = 36; p.vx = clamp(p.vx * 1.4, -4.4, 4.4); this.sfx('slide', p.x); }
+      if (!p.rag && Math.abs(p.vx) > 1.7) { p.slide = 36; p.vx = clamp(p.vx * 1.4, -4.4, 4.4); this.sfx('slide', p.x); }
     } else if (!wantCrouch && p.crouch && !(p.slide > 0 && p.ground && inp.crouch)) {
       if (this.boxFree(p.x, p.y - (STAND_H - CROUCH_H), p.w, STAND_H)) { p.crouch = false; p.slide = 0; setHeight(p, STAND_H); }
     }
@@ -739,8 +757,10 @@
     } else { p.ground = false; if (hy < 0) p.vy = 0; p.stats.air++; }
 
     // actions
-    if (grabP) this.tryGrab(p);
-    if (dropP && p.held) this.throwHeld(p, inp.crouch || inp.my > 0.5 ? 'drop' : (inp.my < -0.6 ? 'up' : 'throw'));
+    // one button picks up and throws: empty hands grab, full hands throw (down = drop at your feet, up = high diagonal throw)
+    var throwMode = inp.crouch || inp.my > 0.5 ? 'drop' : (inp.my < -0.6 ? 'up' : 'throw');
+    if (grabP) { if (p.held) this.throwHeld(p, throwMode); else this.tryGrab(p); }
+    if (dropP && p.held) this.throwHeld(p, throwMode);
     if (p.held) this.useWeapon(p, p.held, inp.fire, fireP);
 
     // melee swing
@@ -775,7 +795,7 @@
   };
   W.copyPrev = function (p) {
     var a = p.inp, b = p.prev;
-    b.jump = a.jump; b.grab = a.grab; b.fire = a.fire; b.drop = a.drop; b.taunt = a.taunt; b.crouch = a.crouch;
+    b.jump = a.jump; b.grab = a.grab; b.fire = a.fire; b.drop = a.drop; b.taunt = a.taunt; b.crouch = a.crouch; b.ragdoll = a.ragdoll;
   };
   W.updateBody = function (p) {
     var vyb, hx, hy, t;
@@ -808,7 +828,7 @@
     p.dead = true; p.deadT = 0; p.cause = cause; p.stats.deaths++;
     if (killer && killer !== p) killer.stats.kills++; else p.stats.selfKO++;
     if (p.held) this.releaseHeld(p, (this.rand() - 0.5) * 3, -3);
-    p.crouch = false; p.slide = 0; p.stun = 0; p.swingT = 0;
+    p.crouch = false; p.slide = 0; p.stun = 0; p.rag = false; p.swingT = 0;
     setHeight(p, 8);
     if (cause !== 'lava' && cause !== 'fall') { p.vy = -4.2 - this.rand() * 1.5; p.vx += (this.rand() - 0.5) * 3; }
     var c = RR.COLORS[p.color % RR.COLORS.length];
@@ -869,7 +889,7 @@
     var it = p.held, vx, vy;
     if (!it) return;
     if (mode === 'drop') { vx = p.face * 0.9 + p.vx * 0.5; vy = -1; }
-    else if (mode === 'up') { vx = p.vx * 0.5; vy = -7.6; }
+    else if (mode === 'up') { vx = p.face * 3.2 + p.vx * 0.5; vy = -7.2; }
     else { vx = p.face * 6.4 + p.vx * 0.5; vy = -2.7; }
     this.releaseHeld(p, vx, vy);
     if (mode !== 'drop') { it.thrown = 50; it.thrownBy = p; }
@@ -1295,7 +1315,7 @@
   RR.botThink = function (world, p, nav) {
     var a = p.ai || (p.ai = { thinkT: 0, next: -1, aimT: 0, hold: false, pause: 0, stuckT: 0, lastX: 0, lastY: 0, unstick: 0, udir: 1, wander: -1, wanderT: 0, dodgeCd: 0, kills: 0, emptyT: 0 });
     var inp = p.inp, D = DIFF[p.diff] || DIFF[1], rnd = world.rand;
-    inp.mx = 0; inp.my = 0; inp.jump = false; inp.grab = false; inp.fire = false; inp.drop = false; inp.crouch = false; inp.taunt = false;
+    inp.mx = 0; inp.my = 0; inp.jump = false; inp.grab = false; inp.fire = false; inp.drop = false; inp.crouch = false; inp.taunt = false; inp.strafe = false; inp.ragdoll = false; inp.pitch = 0;
     if (p.dead || world.frozen) return inp;
     var px = p.x + p.w / 2, py = p.y + p.h / 2, i, o, d, e = null, ed = 1e9;
     var cx = Math.floor(px / T), cy = Math.floor((p.y + p.h - 1) / T);
@@ -1523,8 +1543,8 @@
       if (p.bot) RR.botThink(w, p, this.nav);
       else {
         src = getInput ? getInput(i) : null; inp = p.inp;
-        if (src) { inp.mx = src.mx; inp.my = src.my; inp.jump = !!src.jump; inp.grab = !!src.grab; inp.fire = !!src.fire; inp.drop = !!src.drop; inp.crouch = !!src.crouch; inp.taunt = !!src.taunt; }
-        else { inp.mx = 0; inp.my = 0; inp.jump = inp.grab = inp.fire = inp.drop = inp.crouch = inp.taunt = false; }
+        if (src) { inp.mx = src.mx; inp.my = src.my; inp.jump = !!src.jump; inp.grab = !!src.grab; inp.fire = !!src.fire; inp.drop = !!src.drop; inp.crouch = !!src.crouch; inp.taunt = !!src.taunt; inp.strafe = !!src.strafe; inp.ragdoll = !!src.ragdoll; inp.pitch = src.pitch || 0; }
+        else { inp.mx = 0; inp.my = 0; inp.jump = inp.grab = inp.fire = inp.drop = inp.crouch = inp.taunt = inp.strafe = inp.ragdoll = false; inp.pitch = 0; }
       }
     }
     if (this.bannerT > 0) this.bannerT--;
@@ -1581,17 +1601,17 @@
   var DEAD = 0.25, TRIG = 0.35;
   var keys = {}, devices = {}, order = [];
   var nativePads = null, nativeStamp = 0;
-  var FIELDS = ['mx', 'my', 'jump', 'grab', 'fire', 'drop', 'crouch', 'taunt', 'a', 'b', 'x', 'y', 'start', 'lb', 'rb', 'lt', 'rt', 'up', 'down', 'left', 'right'];
+  var FIELDS = ['mx', 'my', 'pitch', 'jump', 'grab', 'fire', 'drop', 'crouch', 'taunt', 'strafe', 'ragdoll', 'a', 'b', 'x', 'y', 'start', 'lb', 'rb', 'lt', 'rt', 'up', 'down', 'left', 'right'];
 
   // keyboard layouts (keyCode based for maximum engine compatibility)
   var KB = {
-    kb1: { label: 'KEYBOARD WASD', left: 65, right: 68, up: 87, down: 83, jump: [32], grab: [69], fire: [70], drop: [71], taunt: [81], crouch: [83, 16],
+    kb1: { label: 'KEYBOARD WASD', left: 65, right: 68, up: 87, down: 83, jump: [32], grab: [69], fire: [70], drop: [71], taunt: [81], crouch: [83], strafe: [16], ragdoll: [82],
       a: [32, 70], b: [71, 8], x: [69], y: [81], start: [27], lb: [49], rb: [50] },
-    kb2: { label: 'KEYBOARD ARROWS', left: 37, right: 39, up: 38, down: 40, jump: [78], grab: [188], fire: [77], drop: [190], taunt: [191], crouch: [40],
+    kb2: { label: 'KEYBOARD ARROWS', left: 37, right: 39, up: 38, down: 40, jump: [78], grab: [188], fire: [77], drop: [190], taunt: [191], crouch: [40], strafe: [76], ragdoll: [75],
       a: [13, 78], b: [190], x: [188], y: [191], start: [80], lb: [219], rb: [221] }
   };
 
-  function blank() { var s = {}, i; for (i = 0; i < FIELDS.length; i++) s[FIELDS[i]] = (i < 2 ? 0 : false); return s; }
+  function blank() { var s = {}, i; for (i = 0; i < FIELDS.length; i++) s[FIELDS[i]] = (i < 3 ? 0 : false); return s; }
   function getDev(id, kind, label) {
     var d = devices[id];
     if (!d) { d = devices[id] = { id: id, kind: kind, label: label || id, connected: false, st: blank(), prev: blank(), rep: { x: 0, y: 0, tx: 0, ty: 0 }, nav: { x: 0, y: 0 }, raw: { buttons: [], axes: [] }, rawPrev: [], pad: null, padIndex: -1 }; order.push(id); }
@@ -1625,6 +1645,7 @@
         st.left = !!keys[k.left]; st.right = !!keys[k.right]; st.up = !!keys[k.up]; st.down = !!keys[k.down];
         st.mx = (st.right ? 1 : 0) - (st.left ? 1 : 0); st.my = (st.down ? 1 : 0) - (st.up ? 1 : 0);
         st.jump = anyKey(k.jump); st.grab = anyKey(k.grab); st.fire = anyKey(k.fire); st.drop = anyKey(k.drop); st.taunt = anyKey(k.taunt); st.crouch = anyKey(k.crouch);
+        st.strafe = anyKey(k.strafe); st.ragdoll = anyKey(k.ragdoll); st.pitch = 0;
         st.a = anyKey(k.a); st.b = anyKey(k.b); st.x = anyKey(k.x); st.y = anyKey(k.y); st.start = anyKey(k.start); st.lb = anyKey(k.lb); st.rb = anyKey(k.rb);
         st.lt = false; st.rt = false;
       }
@@ -1650,8 +1671,10 @@
         if (f(14)) ax = -1; if (f(15)) ax = 1; if (f(12)) ay = -1; if (f(13)) ay = 1;
         st.mx = ax; st.my = ay;
         st.left = ax < -0.55; st.right = ax > 0.55; st.up = ay < -0.55; st.down = ay > 0.55;
-        st.jump = f(map.jump); st.grab = f(map.grab); st.fire = f(map.fire); st.drop = f(map.drop); st.taunt = f(map.taunt);
-        st.crouch = f(map.crouch) || ay > 0.6; st.start = f(map.pause) || f(9);
+        // one button (grab) both picks up and throws; crouch is the stick / d-pad held down; the triggers bend the croak pitch
+        st.jump = f(map.jump); st.grab = f(map.grab); st.fire = f(map.fire); st.drop = false; st.taunt = f(map.taunt);
+        st.strafe = f(map.strafe); st.ragdoll = f(map.ragdoll); st.pitch = Math.max(d.raw.buttons[6] || 0, d.raw.buttons[7] || 0);
+        st.crouch = ay > 0.6; st.start = f(map.pause) || f(9);
         st.a = f(0); st.b = f(1); st.x = f(2); st.y = f(3); st.lb = f(4); st.rb = f(5); st.lt = f(6); st.rt = f(7);
       }
       for (id in devices) {
@@ -2103,7 +2126,7 @@
 
   function pose(p) {
     if (p.dead) return 'dead';
-    if (p.stun > 0) return 'stun';
+    if (p.stun > 0 || p.rag) return 'stun';
     if (p.slide > 0) return 'slide';
     if (p.crouch) return 'crouch';
     if (!p.ground) return p.vy < 0 ? 'jump' : 'fall';
@@ -2114,7 +2137,7 @@
   function drawPlayer(ctx, w, p, showTag) {
     var c = RR.COLORS[p.color % RR.COLORS.length], cx = p.x + p.w / 2, fy = p.y + p.h, it = p.held;
     RR.drawFrog(ctx, cx, fy, { dir: p.face, color: p.color, skin: p.skin, hat: p.hat, pose: pose(p), t: p.anim + p.idx * 37,
-      croak: p.croakT > 0 ? Math.sin((p.croakT / 28) * Math.PI) : 0, rot: (p.dead || p.stun > 0) ? p.rot : 0, aimUp: p.aimUp,
+      croak: p.croakT > 0 ? Math.sin((p.croakT / 28) * Math.PI) : 0, rot: (p.dead || p.stun > 0 || p.rag) ? p.rot : 0, aimUp: p.aimUp,
       item: it ? it.def : null, swing: p.swingT / 10, fire: p.fireT > 2, throwing: p.throwT > 0,
       tongue: p.tongue ? { dx: p.tongue.x - cx, dy: 0 } : null });
     if (it && it.fuse > 0 && (it.fuse % 10) < 5) { ctx.fillStyle = '#ff3030'; ctx.fillRect(Math.round(cx + p.face * 6) - 1, Math.round(p.y - 2), 3, 3); }
@@ -2586,7 +2609,7 @@
       { label: 'RESET TO DEFAULTS', act: function () { var k; for (k in RR.DEFAULT_SETTINGS) if (k !== 'map') RR.settings[k] = RR.DEFAULT_SETTINGS[k]; applySettings(); } },
       { label: 'BACK', act: function () { ui.go('main'); } }];
   })();
-  var ACTIONS = [['jump', 'JUMP'], ['grab', 'PICK UP'], ['fire', 'FIRE'], ['drop', 'DROP / THROW'], ['crouch', 'CROUCH / SLIDE'], ['taunt', 'CROAK'], ['pause', 'PAUSE']];
+  var ACTIONS = [['jump', 'JUMP'], ['fire', 'SHOOT / USE'], ['grab', 'GRAB / THROW'], ['taunt', 'CROAK'], ['strafe', 'STRAFE'], ['ragdoll', 'RAGDOLL'], ['pause', 'PAUSE']];
   var MAPPING = ACTIONS.map(function (a) {
     return { label: a[1], value: function () { return ui.st.listen === a[0] ? 'PRESS A BUTTON...' : (BTN[RR.settings.map[a[0]]] || ('B' + RR.settings.map[a[0]])); }, act: function () { ui.st.listen = a[0]; ui.swallow = 2; } };
   }).concat([{ label: 'RESET MAPPING', act: function () { var k; for (k in RR.DEFAULT_MAP) RR.settings.map[k] = RR.DEFAULT_MAP[k]; RR.saveSettings(); } }, { label: 'BACK', act: function () { ui.go('settings'); } }]);
@@ -2805,15 +2828,15 @@
     howto: {
       update: function () { if (I.anyPressed('b') || I.anyPressed('a')) { sfx('back'); ui.go('main'); } },
       draw: function (ctx) {
-        var L = [['LEFT STICK / D-PAD', 'MOVE, AIM UP, HOLD DOWN TO CROUCH'], ['A', 'JUMP (HOLD = HIGHER). DOWN + A DROPS THROUGH THIN PLATFORMS'], ['X', 'PICK UP / SWAP WEAPON (TONGUE GRAB)'], ['RT', 'FIRE / USE WEAPON'],
-          ['B', 'THROW WEAPON (UP + B = LOB, DOWN + B = DROP). THROWN GEAR STUNS!'], ['LT', 'CROUCH - WHILE RUNNING: SLIDE'], ['Y', 'CROAK (TAUNT)'], ['MENU', 'PAUSE']], i;
+        var L = [['STICK/D-PAD', 'MOVE, AIM UP. HOLD DOWN = CROUCH, DOWN WHILE RUNNING = SLIDE'], ['A', 'JUMP (HOLD = HIGHER). DOWN + A DROPS THROUGH THIN PLATFORMS'], ['X', 'SHOOT / USE WEAPON'],
+          ['Y', 'GRAB / THROW (UP + Y = HIGH, DOWN + Y = DROP). THROWN GEAR STUNS!'], ['B', 'CROAK (TRIGGERS BEND THE PITCH)'], ['LB', 'STRAFE - HOLD TO KEEP FACING THE SAME WAY'], ['RB', 'RAGDOLL - GO LIMP, PRESS AGAIN TO GET UP'], ['MENU', 'PAUSE']], i;
         title(ctx, 'HOW TO PLAY'); panel(ctx, 40, 50, 560, 262);
         for (i = 0; i < L.length; i++) { RR.text(ctx, L[i][0], 180, 62 + i * 17, 2, GOLD, 1); RR.text(ctx, L[i][1], 194, 65 + i * 17, 1, WHITE, 0); }
         ['LAST FROG STANDING WINS THE ROUND. ONE HIT ELIMINATES - GRAB A WEAPON FROM THE GLOWING PADS FAST!',
           'FIRST TO THE TARGET SCORE WINS THE MATCH. IF A ROUND DRAGS ON, SUDDEN DEATH FLOODS THE ARENA.',
           'WATCH OUT: SPIKES, SLUDGE, LAVA, PITS, BARRELS (THEY CHAIN!), CRUMBLING PLATFORMS AND SLIP PEELS.',
-          'KEYBOARD 1: WASD, SPACE JUMP, E GRAB, F FIRE, G THROW, Q CROAK, ESC PAUSE',
-          'KEYBOARD 2: ARROWS, N JUMP, M FIRE, COMMA GRAB, PERIOD THROW, SLASH CROAK, P PAUSE'].forEach(function (s, k) { RR.text(ctx, s, 52, 206 + k * 13 + (k > 2 ? 10 : 0), 1, k > 2 ? '#9fe8ff' : '#e8f0ff', 0); });
+          'KEYBOARD 1: WASD, SPACE JUMP, E GRAB/THROW, F FIRE, Q CROAK, SHIFT STRAFE, R RAGDOLL, ESC PAUSE',
+          'KEYBOARD 2: ARROWS, N JUMP, M FIRE, COMMA GRAB/THROW, SLASH CROAK, L STRAFE, K RAGDOLL, P PAUSE'].forEach(function (s, k) { RR.text(ctx, s, 52, 206 + k * 13 + (k > 2 ? 10 : 0), 1, k > 2 ? '#9fe8ff' : '#e8f0ff', 0); });
         hint(ctx, 'A / B: BACK');
       }
     },
@@ -2834,7 +2857,7 @@
             for (k = 0; k < 16; k++) { ctx.fillStyle = (d.raw.buttons[k] || 0) > 0.35 ? GOLD : '#2a3650'; ctx.fillRect(28 + k * 26, y + 24, 22, 12); RR.text(ctx, BTN[k] || ['UP', 'DN', 'LF', 'RT'][k - 12] || String(k), 39 + k * 26, y + 27, 1, (d.raw.buttons[k] || 0) > 0.35 ? INK : DIM, 0.5); }
             for (k = 0; k < 4; k++) RR.text(ctx, 'AX' + k + ' ' + ((d.raw.axes[k] || 0) >= 0 ? '+' : '') + (d.raw.axes[k] || 0).toFixed(2), 452 + (k % 2) * 80, y + 24 + Math.floor(k / 2) * 8, 1, Math.abs(d.raw.axes[k] || 0) > 0.25 ? GOLD : DIM, 0);
           } else {
-            ['left', 'right', 'up', 'down', 'jump', 'grab', 'fire', 'drop', 'crouch', 'taunt', 'start'].forEach(function (f, q) { ctx.fillStyle = d.st[f] ? GOLD : '#2a3650'; ctx.fillRect(28 + q * 44, y + 24, 40, 12); RR.text(ctx, f, 48 + q * 44, y + 27, 1, d.st[f] ? INK : DIM, 0.5); });
+            ['left', 'right', 'up', 'down', 'jump', 'fire', 'grab', 'taunt', 'strafe', 'ragdoll', 'crouch', 'start'].forEach(function (f, q) { ctx.fillStyle = d.st[f] ? GOLD : '#2a3650'; ctx.fillRect(28 + q * 44, y + 24, 40, 12); RR.text(ctx, f, 48 + q * 44, y + 27, 1, d.st[f] ? INK : DIM, 0.5); });
           }
           y += 44; n++;
         }
