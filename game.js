@@ -1,11 +1,11 @@
-/* Ribbit Rumble v1.4.0 - production bundle (17 modules). Original code and assets. */
+/* Ribbit Rumble v1.4.1 - production bundle (17 modules). Original code and assets. */
 
 /* ---- src/core.js ---- */
 /* RIBBIT RUMBLE - core: namespace, constants, utils, storage, settings */
 (function (root) {
   'use strict';
   var RR = root.RR = root.RR || {};
-  RR.VERSION = '1.4.0';
+  RR.VERSION = '1.4.1';
   RR.W = 640; RR.H = 360;            // internal resolution (16:9)
   RR.TILE = 16; RR.COLS = 40; RR.ROWS = 22;
   RR.OY = 4;                          // vertical offset of the playfield on screen
@@ -861,7 +861,8 @@
   };
   W.tileAt = function (x, y) { return this.tile(Math.floor(x / T), Math.floor(y / T)); };
   W.sfx = function (name, x, pitch) { if (this.sfxQ.length < 24) this.sfxQ.push({ name: name, x: x === undefined ? 320 : x, pitch: pitch || 1 }); };
-  W.rumble = function (idx, strength, dur) { this.rumbleQ.push({ idx: idx, s: strength, d: dur }); };
+  // controller vibration (only real players feel it; the menu filters out bots). trig: 0..1 kick in the triggers' own motors
+  W.rumble = function (idx, strength, dur, trig) { if (this.rumbleQ.length < 32) this.rumbleQ.push({ idx: idx, s: Math.min(1, strength), d: dur, t: trig || 0 }); };
 
   // ------------------------------------------------------------------ collision
   // does tile (cx, cy) stop entity e moving sideways at speed dx? Frogs push doors open; fast bodies and thrown gear smash glass.
@@ -994,7 +995,7 @@
   W.ignite = function (p, by) {
     if (p.burn > 0 || this.noDamage) return;
     p.burn = p.dead ? 90 : BURN; p.burnBy = by || null;
-    this.sfx('ignite', p.x);
+    this.sfx('ignite', p.x); if (!p.dead) this.rumble(p.idx, 0.55, 160);
   };
   W.addFlame = function (x, y) {
     if (this.flames.length >= 28) return;
@@ -1150,6 +1151,7 @@
     if (tauntP && (!stunned || p.carriedBy)) {   // every press quacks again at once, even over the previous quack
       p.croakT = 28; p.stats.croaks++;
       this.sfx('croak', p.x, (0.8 + p.idx * 0.13) * (1 + 0.7 * RR.clamp(raw.pitch || 0, 0, 1)));
+      this.rumble(p.idx, 0.12, 40);
     }
     // holding the croak button keeps the throat sac puffed up (half of the 28-tick croak is the peak)
     if (raw.taunt && p.croakT > 0 && p.croakT <= 14 && !stunned) p.croakT = 14;
@@ -1174,7 +1176,7 @@
     // holding strafe locks the facing direction
     if (!stunned && p.slide <= 0 && !inp.strafe && Math.abs(inp.mx) > 0.3) {
       if ((inp.mx > 0 ? 1 : -1) !== p.face && p.ground && Math.abs(p.vx) > 1.4) {
-        p.fx.turn = 7;
+        p.fx.turn = 7; if (Math.abs(p.vx) > 2.2) this.rumble(p.idx, 0.1, 40);
         for (i = 0; i < 3; i++) this.addPart(p.x + p.w / 2 - p.face * 3, p.y + p.h - 1, p.vx * 0.15 + (this.rand() - 0.5) * 0.6, -0.2 - this.rand() * 0.4, 12, '#e8e8e8', 2, 0);
       }
       p.face = inp.mx > 0 ? 1 : -1;
@@ -1220,7 +1222,8 @@
     } else if (jumpP && !p.ground && p.airJumps > 0 && !stunned && !p.carriedBy && !this.frozen &&
         !(p.vy > 0 && !this.boxFree(p.x, p.y + p.h, p.w, 10))) {
       // double jump: one extra jump in the air (a press just above the floor stays a buffered ground jump)
-      p.airJumps--; p.vy = -JUMP * 0.9; p.jumpBuf = 0; p.jumping = true; p.slide = 0; p.landT = 0; p.fx.flip = 1; p.fx.stretch = 0.7; p.fx.hatV = 1.5;
+      p.airJumps--; p.vy = -JUMP * 0.9; p.jumpBuf = 0; p.jumping = true; p.slide = 0; p.landT = 0; p.fx.flip = 1; p.fx.flipDir = Math.abs(p.vx) > 0.3 ? (p.vx > 0 ? 1 : -1) : p.face; p.fx.stretch = 0.7; p.fx.hatV = 1.5;
+      this.rumble(p.idx, 0.15, 45);
       for (i = 0; i < 8; i++) { o = i / 8 * Math.PI * 2; this.addPart(p.x + p.w / 2 + Math.cos(o) * 4, p.y + p.h + Math.sin(o) * 2, Math.cos(o) * 1.4, Math.sin(o) * 0.5, 12, '#ffffff', 1, 0, 3); }
       this.sfx('jump2', p.x);
       this.burst(p.x + p.w / 2, p.y + p.h, 6, { color: '#ffffff', speed: 1.6, life: 14, grav: 0, size: 2 });
@@ -1246,12 +1249,13 @@
     if (hy > 0) {
       p.ground = true; p.vy = 0;
       if (!wasGround && vyBefore > 1.5) { p.fx.squash = Math.min(1, vyBefore / 8); p.fx.stretch = 0; p.fx.flip = 0; p.fx.hatV = -vyBefore * 0.25; }
+      if (!wasGround && vyBefore > 5.5 && !p.dead) this.rumble(p.idx, 0.18 + (vyBefore - 5.5) * 0.08, 70);
       if (!wasGround && vyBefore > 3) {
         p.landT = 7; this.sfx('land', p.x);
         this.burst(p.x + p.w / 2, p.y + p.h, 4, { color: '#f0f0f0', speed: 1.2, life: 12, grav: 0, size: 2 });
       }
       if (p.gtile === FALLP) this.touchFalling(p);
-      if (this.springUnder(p) >= 0) { p.vy = -SPRINGV; p.ground = false; p.jumping = false; p.coyote = 0; p.jumpBuf = 0; p.airJumps = 1; p.fx.stretch = 1; p.fx.squash = 0; p.fx.hatV = 2; }
+      if (this.springUnder(p) >= 0) { p.vy = -SPRINGV; p.ground = false; p.jumping = false; p.coyote = 0; p.jumpBuf = 0; p.airJumps = 1; p.fx.stretch = 1; p.fx.squash = 0; p.fx.hatV = 2; this.rumble(p.idx, 0.4, 90); }
     } else { p.ground = false; if (hy < 0) p.vy = 0; p.stats.air++; }
     if (p.carry) { if (p.carry.carriedBy !== p) p.carry = null; else this.placeCarried(p); }
 
@@ -1336,7 +1340,7 @@
     if (!o.dead) { if (!o.rag) o.stun = Math.max(o.stun, 50); if (o.held) this.releaseHeld(o, 0, -2); if (o.carry) this.dropCarried(o, 0, -1); }
     p.tongue = { x: o.x + o.w / 2, y: o.y + o.h / 2, t: 7 };
     this.placeCarried(p);
-    this.sfx('pickup', p.x, 0.7);
+    this.sfx('pickup', p.x, 0.7); this.rumble(p.idx, 0.3, 80); if (!o.dead) this.rumble(o.idx, 0.5, 120);
   };
   W.dropCarried = function (c, vx, vy) {
     var o = c.carry;
@@ -1358,7 +1362,7 @@
     o.lastHitBy = p; o.lastHitT = this.tick;
     if (!o.dead) o.stun = Math.max(o.stun, 34);
     p.throwT = 9; p.stats.throws++;
-    this.sfx('throw', p.x);
+    this.sfx('throw', p.x); this.rumble(p.idx, mode === 'drop' ? 0.1 : 0.35, 80);
   };
   // a thrown frog or body bowls other frogs over
   W.bodyHit = function (b) {
@@ -1376,6 +1380,7 @@
     }
   };
   W.updateBurn = function (p) {
+    if (p.burn > 0 && !p.dead && (p.burn % 20) === 0) this.rumble(p.idx, 0.3, 90);
     var i, o;
     if ((p.anim & 1) === 0) this.fireParts(p.x, p.y, p.w, p.h);
     for (i = 0; i < this.players.length; i++) {
@@ -1456,12 +1461,14 @@
     this.sfx(cause === 'lava' ? 'splash' : 'die', p.x, 0.85 + p.idx * 0.1);
     this.shake = Math.max(this.shake, 4.5);
     this.rumble(p.idx, 1, 280);
+    if (killer && killer !== p && killer.idx !== undefined) this.rumble(killer.idx, 0.35, 90);
     this.events.push({ type: 'kill', victim: p.idx, killer: killer ? killer.idx : -1, cause: cause, tick: this.tick });
   };
   W.stunPlayer = function (p, ticks, vx, vy, by) {
     if (p.dead || p.carriedBy) return;
     p.stun = Math.max(p.stun, ticks); p.vx = vx; p.vy = vy; p.ground = false; p.slide = 0;
     if (by && by !== p) { p.lastHitBy = by; p.lastHitT = this.tick; }
+    this.rumble(p.idx, Math.min(0.8, 0.3 + ticks / 120), 140);
     if (p.held) this.releaseHeld(p, vx * 0.4, -2.5);
     if (p.carry) this.dropCarried(p, vx * 0.4, -2);
   };
@@ -1470,7 +1477,7 @@
     it.dead = true; this.targetsHit++;
     this.burst(it.x + it.w / 2, it.y + it.h / 2, 12, { color: '#ff5060', speed: 2.6, life: 22, grav: 0.1, size: 2 });
     this.burst(it.x + it.w / 2, it.y + it.h / 2, 6, { color: '#ffffff', speed: 2, life: 14, grav: 0 });
-    this.sfx('target', it.x);
+    this.sfx('target', it.x); this.rumble(0, 0.3, 70);
   };
 
   // ------------------------------------------------------------------ items / weapons
@@ -1497,13 +1504,13 @@
     if (p.hat && !p.hatOff) this.dropWear(p, 'hat', p.hat, -p.face * 1.4, -3).noPick = 40;
     p.hat = it.hatVal; p.hatOff = false; it.dead = true;
     this.burst(p.x + p.w / 2, p.y - 2, 6, { color: '#ffffff', speed: 1.4, life: 12, grav: 0 });
-    this.sfx('equip', p.x);
+    this.sfx('equip', p.x); this.rumble(p.idx, 0.25, 70);
   };
   W.equipArmor = function (p, it) {
     p.armor[it.def.slot] = true; it.dead = true;
     if (it.spawner) { it.spawner.item = null; it.spawner.timer = RESPAWN; it.spawner = null; }
     this.burst(p.x + p.w / 2, p.y + (it.def.slot === 'head' ? 0 : 7), 6, { color: '#ffffff', speed: 1.4, life: 12, grav: 0 });
-    this.sfx('equip', p.x);
+    this.sfx('equip', p.x); this.rumble(p.idx, 0.25, 70);
   };
   // grab pressed with full hands: armour within reach goes on instead of throwing
   W.tryArmor = function (p) {
@@ -1541,7 +1548,7 @@
     best.held = p; p.held = best; best.thrown = 0; best.vx = best.vy = 0; best.rot = 0; best.plat = null;
     if (best.def.kind === 'banana' || best.def.kind === 'mine') { best.armed = true; best.armT = 0; }
     if (best.spawner) { best.spawner.item = null; best.spawner.timer = RESPAWN; best.spawner = null; }
-    this.sfx('pickup', p.x);
+    this.sfx('pickup', p.x); this.rumble(p.idx, 0.14, 45);
     return true;
   };
   W.releaseHeld = function (p, vx, vy) {
@@ -1562,22 +1569,22 @@
     this.releaseHeld(p, vx, vy);
     if (mode !== 'drop') { it.thrown = 50; it.thrownBy = p; }
     p.throwT = 9; p.stats.throws++;
-    this.sfx('throw', p.x);
+    this.sfx('throw', p.x); this.rumble(p.idx, mode === 'drop' ? 0.08 : 0.22, 60);
   };
   W.useWeapon = function (p, it, held, pressed, inp) {
     var d = it.def;
     if (d.kind === 'gun') {
       if ((d.auto ? held : pressed) && it.cd <= 0) {
-        if (it.ammo > 0) this.fireGun(p, it); else if (pressed) this.sfx('empty', p.x);
+        if (it.ammo > 0) this.fireGun(p, it); else if (pressed) { this.sfx('empty', p.x); this.rumble(p.idx, 0.06, 30, 0.3); }
       }
     } else if (d.kind === 'beam') {
       if (pressed && it.cd <= 0 && it.charge <= 0) {
-        if (it.ammo > 0) { it.charge = d.chargeT; this.sfx('charge', p.x); } else this.sfx('empty', p.x);
+        if (it.ammo > 0) { it.charge = d.chargeT; this.sfx('charge', p.x); this.rumble(p.idx, 0.12, d.chargeT * 16, 0.25); } else this.sfx('empty', p.x);
       }
     } else if (d.kind === 'melee') {
-      if (pressed && it.cd <= 0) { it.cd = d.cooldown; p.swingT = 10; p.vx += p.face * 1.3; p.stats.shots++; this.sfx('sword', p.x); }
+      if (pressed && it.cd <= 0) { it.cd = d.cooldown; p.swingT = 10; p.vx += p.face * 1.3; p.stats.shots++; this.sfx('sword', p.x); this.rumble(p.idx, 0.25, 60); }
     } else if (d.kind === 'grenade') {
-      if (pressed && it.fuse < 0) { it.fuse = d.fuse; this.sfx('pin', p.x); }
+      if (pressed && it.fuse < 0) { it.fuse = d.fuse; this.sfx('pin', p.x); this.rumble(p.idx, 0.15, 40); }
     } else if (d.kind === 'mine' || d.kind === 'banana') {
       if (pressed) this.throwHeld(p, p.crouch ? 'drop' : 'throw');
     } else if (d.kind === 'saw') {
@@ -1587,7 +1594,7 @@
       if ((pressed || (held && it.cd <= 0)) && it.cd <= 0) {
         var pitch = 1 - (inp ? inp.my : 0) * 0.45 + (inp && inp.pitch ? inp.pitch * 0.5 : 0);
         it.cd = d.cooldown; p.fireT = 6;
-        this.sfx('kazoo', p.x, pitch);
+        this.sfx('kazoo', p.x, pitch); this.rumble(p.idx, 0.08, 50);
         this.addPart(p.x + p.w / 2 + p.face * 12, p.y + 2, p.face * 0.6, -0.9 - (1 - (inp ? inp.my : 0)) * 0.3, 40, ['#ffe14a', '#7dff4a', '#ff7ad0', '#9fe8ff'][Math.floor(this.rand() * 4)], 1, -0.005, 6);
       }
     }
@@ -1602,7 +1609,7 @@
     p.vx += p.face * 0.12;
     x0 = p.face > 0 ? p.x + p.w : p.x - 17; x1 = x0 + 17; y0 = p.y + (p.crouch ? 1 : 3); y1 = y0 + 9;
     if ((this.tick & 1) === 0) this.addPart(p.face > 0 ? x1 : x0, y0 + 4, p.face * (0.5 + this.rand()), -1 - this.rand(), 10, '#ffe98a', 1, 0.15);
-    if ((this.tick % 6) === 0) this.rumble(p.idx, 0.25, 60);
+    if ((this.tick % 6) === 0) this.rumble(p.idx, it.rev >= 8 ? 0.35 : 0.2, 70, 0.3);
     for (i = 0; i < this.players.length; i++) {
       o = this.players[i];
       if (o !== p && !o.dead && !o.carriedBy && o.x < x1 && o.x + o.w > x0 && o.y < y1 && o.y + o.h > y0) this.hit(o, p, 'saw', y0 + 4, p.face);
@@ -1638,7 +1645,7 @@
     }
     this.sfx(d.sfx, p.x);
     this.shake = Math.max(this.shake, d.shake || 0);
-    if (d.shake >= 2) this.rumble(p.idx, 0.5, 90);
+    this.rumble(p.idx, 0.2 + Math.min(0.7, (d.shake || 0) * 0.11 + (d.recoil || 0) * 0.08), 55 + Math.min(110, (d.shake || 0) * 18), 0.4 + Math.min(0.6, (d.shake || 0) * 0.1));
   };
   W.fireBeam = function (p, it) {
     var d = it.def, m = this.muzzle(p, d.muzzle), dx = Math.cos(m.ang), dy = Math.sin(m.ang), x = m.x, y = m.y, n, i, o, t, cx, cy;
@@ -1661,7 +1668,7 @@
     this.burst(x, y, 8, { color: '#ff7ad0', speed: 2.5, life: 14, grav: 0 });
     it.ammo--; it.cd = d.cooldown; p.stats.shots++; p.fireT = 6;
     p.vx -= dx * d.recoil;
-    this.sfx('laser', p.x); this.shake = Math.max(this.shake, d.shake); this.rumble(p.idx, 0.6, 120);
+    this.sfx('laser', p.x); this.shake = Math.max(this.shake, d.shake); this.rumble(p.idx, 0.75, 160, 1);
   };
 
   W.updateItem = function (it) {
@@ -1830,7 +1837,7 @@
         if (pr.x > o.x - 1 && pr.x < o.x + o.w + 1 && pr.y > o.y - 1 && pr.y < o.y + o.h + 1) {
           if (P.knock) {
             this.stunPlayer(o, 55, RR.sign(pr.vx || 1) * 8, -4.6, pr.owner);
-            this.sfx('bonk', o.x); this.shake = Math.max(this.shake, 3); this.rumble(o.idx, 0.8, 150);
+            this.sfx('bonk', o.x); this.shake = Math.max(this.shake, 3); if (pr.owner) this.rumble(pr.owner.idx, 0.3, 70);
             this.burst(pr.x, pr.y, 6, { color: '#ffffff', speed: 2, life: 12, grav: 0 });
           } else if (P.net) {
             // wrapped up in a net: helpless (and carryable) until it wears off or you wriggle out
@@ -1850,7 +1857,7 @@
     var i, p, d, f, nx, ny, it, cx, cy;
     this.sfx('explosion', x);
     this.shake = Math.max(this.shake, 10); this.flash = 4;
-    for (i = 0; i < this.players.length; i++) this.rumble(i, 0.9, 220);
+    for (i = 0; i < this.players.length; i++) { p = this.players[i]; d = RR.dist(p.x + p.w / 2, p.y + p.h / 2, x, y); if (d < 320) this.rumble(i, 0.95 - d / 400, 160 + Math.max(0, 140 - d / 2)); }
     this.burst(x, y, 18, { color: '#ffb030', speed: 4, life: 22, grav: 0.02, size: 3, kind: 4 });
     this.burst(x, y, 10, { color: '#ff5a1c', speed: 2.5, life: 28, grav: 0.02, size: 4, kind: 4 });
     this.burst(x, y, 8, { color: '#6a6a72', speed: 1.6, life: 44, grav: -0.03, size: 4, kind: 4 });
@@ -1929,7 +1936,7 @@
           this.burst(t.x, t.y, 10, { color: '#b78cff', speed: 2.5, life: 18, grav: 0 });
           p.x = q.x - p.w / 2; p.y = q.y + T / 2 - p.h - 0.5; p.teleCd = 50;
           this.burst(q.x, q.y, 10, { color: '#b78cff', speed: 2.5, life: 18, grav: 0 });
-          this.sfx('tele', q.x);
+          this.sfx('tele', q.x); this.rumble(p.idx, 0.25, 80);
         }
       }
     }
@@ -2380,7 +2387,8 @@
     if (this.state === 'countdown') {
       this.timer--;
       if (this.timer === 70 || this.timer === 40) w.sfx('count');
-      if (this.timer <= 10) { this.state = 'play'; w.frozen = false; w.sfx('go'); this.banner = 'RUMBLE!'; this.bannerT = 45; }
+      if (this.timer <= 10) { this.state = 'play'; w.frozen = false; w.sfx('go'); this.banner = 'RUMBLE!'; this.bannerT = 45; for (i = 0; i < this.n; i++) w.rumble(i, 0.3, 120); }
+      else if (this.timer === 70 || this.timer === 40) for (i = 0; i < this.n; i++) w.rumble(i, 0.1, 50);
     } else if (this.state === 'play') {
       this.roundTicks++;
       if (this.challenge) {
@@ -2395,7 +2403,7 @@
         }
       } else {
         if (this.cfg.roundTime > 0 && this.roundTicks === this.cfg.roundTime * 60) {
-          w.sdActive = true; w.sfx('alarm'); this.banner = 'SUDDEN DEATH!'; this.bannerT = 110;
+          w.sdActive = true; w.sfx('alarm'); this.banner = 'SUDDEN DEATH!'; this.bannerT = 110; for (i = 0; i < this.n; i++) w.rumble(i, 0.5, 320);
         }
         if (w.aliveCount() <= 1) { this.state = 'ending'; this.timer = 75; }
       }
@@ -2408,6 +2416,7 @@
           this.scores[alive]++; this.stats[alive].wins++;
           if (this.scores[alive] >= this.cfg.points) this.matchWinner = alive;
           w.sfx(this.matchWinner >= 0 ? 'matchWin' : 'roundWin');
+          w.rumble(alive, this.matchWinner >= 0 ? 0.8 : 0.5, this.matchWinner >= 0 ? 650 : 300);
         } else w.sfx('draw');
         w.noDamage = true;
         this.state = 'roundover'; this.timer = this.matchWinner >= 0 ? 210 : 140;
@@ -2548,12 +2557,19 @@
       }
       return -1;
     },
-    vibrate: function (id, strength, ms) {
-      var d = devices[id];
-      if (!RR.settings.vibration || !d || !d.pad) return;
+    // strength 0..1, ms, trig 0..1 = also kick the trigger motors (Xbox controllers). A weaker buzz never cuts off a stronger one.
+    vibrate: function (id, strength, ms, trig) {
+      var d = devices[id], now = Date.now(), act, cur;
+      if (!RR.settings.vibration || !d || !d.pad || !(strength > 0)) return;
       try {
-        if (d.pad.native && root.RRNativeRumble) root.RRNativeRumble(d.pad.index, strength, ms);
-        else if (d.pad.vibrationActuator && d.pad.vibrationActuator.playEffect) d.pad.vibrationActuator.playEffect('dual-rumble', { duration: ms, strongMagnitude: strength, weakMagnitude: strength * 0.6 });
+        if (d.pad.native && root.RRNativeRumble) { root.RRNativeRumble(d.pad.index, strength, ms, trig || 0); return; }
+        act = d.pad.vibrationActuator; cur = d.buzz;
+        if (!act || !act.playEffect) return;
+        if (cur && cur.end > now && cur.s >= strength && cur.end >= now + ms) return;
+        if (cur && cur.end > now && cur.s > strength) { ms = cur.end - now; strength = cur.s; }
+        d.buzz = { s: strength, end: now + ms };
+        act.playEffect('dual-rumble', { duration: ms, strongMagnitude: strength, weakMagnitude: strength * 0.6 });
+        if (trig && act.effects && act.effects.indexOf && act.effects.indexOf('trigger-rumble') >= 0) act.playEffect('trigger-rumble', { duration: Math.min(ms, 90), leftTrigger: 0, rightTrigger: trig, strongMagnitude: strength, weakMagnitude: strength * 0.6 });
       } catch (e) { /* vibration is optional */ }
     },
     keyDown: function (code) { keys[code] = true; taps[code] = true; }, keyUp: function (code) { keys[code] = false; },
@@ -2985,8 +3001,9 @@
     ctx.translate(Math.round(cx), Math.round(feetY));
     if (o.pop) { ctx.translate(0, -1); ctx.scale(o.pop, o.pop); }
     if (o.rot) { ctx.translate(0, -6); ctx.rotate(o.rot); ctx.translate(0, 6); }
+    // double-jump front flip, turning the way the frog travels (clockwise = forward when moving right)
+    if (o.flip) { ctx.translate(0, -8); ctx.rotate((1 - o.flip) * Math.PI * 2 * (o.flipDir || (o.dir < 0 ? -1 : 1))); ctx.translate(0, 8); }
     ctx.scale(o.dir < 0 ? -1 : 1, 1);
-    if (o.flip) { ctx.translate(0, -8); ctx.rotate(o.flip * Math.PI * 2); ctx.translate(0, 8); }
     if (pose === 'slide') { ctx.translate(0, -1); ctx.rotate(-0.22); }
     if (o.skid) { ctx.translate(1, 0); ctx.rotate(0.16); }
     var hw = Math.floor(bw / 2);
@@ -3304,7 +3321,7 @@
     var c = RR.COLORS[p.color % RR.COLORS.length], cx = p.x + p.w / 2, fy = p.y + p.h, it = p.held, f = p.fx || {}, pop = 0, k;
     // pop in when a round starts: grow from nothing, overshoot, settle
     if (f.spawn > 0 && !p.dead) { k = 24 - f.spawn; pop = k < 8 ? Math.max(0.05, k / 8) : 1 + Math.sin((k - 8) / 16 * Math.PI * 2) * 0.14 * (f.spawn / 16); }
-    RR.drawFrog(ctx, cx, fy, { squash: p.dead ? 0 : f.squash, stretch: p.dead ? 0 : f.stretch, flip: p.dead ? 0 : f.flip, hatY: f.hatY, pop: pop, skid: f.turn > 0 && p.ground,
+    RR.drawFrog(ctx, cx, fy, { squash: p.dead ? 0 : f.squash, stretch: p.dead ? 0 : f.stretch, flip: p.dead ? 0 : f.flip, flipDir: f.flipDir, hatY: f.hatY, pop: pop, skid: f.turn > 0 && p.ground,
       recoil: p.fireT > 0 ? p.fireT / 6 : 0, flash: p.fireT >= 3 ? (p.fireT - 2) / 4 : 0, dir: p.face, color: p.color, skin: p.skin, hat: p.hatOff ? 0 : p.hat, pose: pose(p), t: p.anim + p.idx * 37,
       croak: p.croakT > 0 ? Math.sin((p.croakT / 28) * Math.PI) : 0, rot: (p.dead || p.stun > 0 || p.rag || p.carriedBy) ? p.rot : 0, aimUp: p.aimUp,
       item: it ? it.def : null, swing: p.swingT / 10, fire: p.fireT > 2, throwing: p.throwT > 0, carrying: !!p.carry,
@@ -4027,7 +4044,7 @@
         for (i = 0; i < ids.length; i++) {
           id = ids[i]; slot = L.deviceSlot(id);
           if (slot < 0) {
-            if (I.pressed(id, 'a')) { slot = L.join(id); if (slot >= 0) { RR.audio.unlock(); sfx('join', 0.9 + slot * 0.12); } }
+            if (I.pressed(id, 'a')) { slot = L.join(id); if (slot >= 0) { RR.audio.unlock(); sfx('join', 0.9 + slot * 0.12); I.vibrate(id, 0.4, 130); } }
             else if (I.pressed(id, 'b') && !anyHuman) { sfx('back'); ui.go('main'); return; }
             continue;
           }
@@ -4120,7 +4137,7 @@
         w = m.world;
         for (i = 0; i < w.sfxQ.length; i++) { q = w.sfxQ[i]; RR.audio.play(q.name, q.pitch); }
         w.sfxQ.length = 0;
-        for (i = 0; i < w.rumbleQ.length; i++) { q = w.rumbleQ[i]; d = m.cfg.players[q.idx]; if (d && !d.bot) I.vibrate(d.device, q.s, q.d); }
+        for (i = 0; i < w.rumbleQ.length; i++) { q = w.rumbleQ[i]; d = m.cfg.players[q.idx]; if (d && !d.bot) I.vibrate(d.device, q.s, q.d, q.t); }
         w.rumbleQ.length = 0;
         if (w.events.length > 40) w.events.splice(0, w.events.length - 40);
         if (m.state === 'matchover') {
