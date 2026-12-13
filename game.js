@@ -1,11 +1,11 @@
-/* Ribbit Rumble v1.5.0 - production bundle (17 modules). Original code and assets. */
+/* Ribbit Rumble v1.6.0 - production bundle (20 modules). Original code and assets. */
 
 /* ---- src/core.js ---- */
 /* RIBBIT RUMBLE - core: namespace, constants, utils, storage, settings */
 (function (root) {
   'use strict';
   var RR = root.RR = root.RR || {};
-  RR.VERSION = '1.5.0';
+  RR.VERSION = '1.6.0';
   RR.W = 640; RR.H = 360;            // internal resolution (16:9)
   RR.TILE = 16; RR.COLS = 40; RR.ROWS = 22;
   RR.OY = 4;                          // vertical offset of the playfield on screen
@@ -842,7 +842,7 @@
     this.shake = 0; this.flash = 0;
     this.frozen = false; this.noDamage = false;
     this.maxParts = opts.maxParts || 360;
-    this.tileTimers = {};
+    this.tileTimers = {}; this.hard = {}; this.dirt = false;
     this.sdActive = false; this.sdY = ROWS * T + 12;
     this.pool = [];
     (opts.weapons || RR.WEAPON_IDS).forEach(function (id) {
@@ -957,7 +957,14 @@
     this.sfx('break', cx * T);
   };
   // smashable: crates and glass (used by blades, saws and explosions)
-  W.smash = function (cx, cy) { var t = this.tile(cx, cy); if (t === CRATE) this.breakTile(cx, cy); else if (t === GLASS) this.breakGlass(cx, cy); };
+  W.smash = function (cx, cy) {
+    var t = this.tile(cx, cy), k = cy * COLS + cx;
+    if (t === CRATE) this.breakTile(cx, cy); else if (t === GLASS) this.breakGlass(cx, cy);
+    else if (this.dirt && (t === SOLID || t === ICE) && cx >= 0 && cx < COLS && cy >= 0 && cy < ROWS - 1 && !this.hard[k]) {
+      this.grid[k] = EMPTY; this.gridVersion++;
+      this.burst(cx * T + 8, cy * T + 8, 6, { color: t === ICE ? '#c8f0ff' : '#7a5a3a', speed: 2.2, life: 28, grav: 0.2, size: 2 });
+    }
+  };
   W.breakGlass = function (cx, cy) {
     var i;
     if (this.tile(cx, cy) !== GLASS) return;
@@ -1002,6 +1009,7 @@
   };
   W.ignite = function (p, by) {
     if (p.burn > 0 || this.noDamage) return;
+    if (this.guard && this.guard(p, by, 'ignite')) return;
     p.burn = p.dead ? 90 : BURN; p.burnBy = by || null;
     if (p.dead) this.makeStew(p);
     this.sfx('ignite', p.x); if (!p.dead) this.rumble(p.idx, 0.55, 160);
@@ -1149,7 +1157,7 @@
     if (p.rag) { p.ragT++; if (ragP && p.ragT > 8) { p.rag = false; if (p.stun <= 0) p.rot = 0; } }
     else if (ragP && p.stun <= 0) {
       p.rag = true; p.ragT = 0; p.slide = 0; p.swingT = 0;
-      if (p.held) this.releaseHeld(p, p.vx * 0.6, -1.5);
+      if (p.held && !p.lockHeld) this.releaseHeld(p, p.vx * 0.6, -1.5);
       if (p.carry) this.dropCarried(p, p.vx * 0.6, -1.5);
       this.sfx('thud', p.x);
     }
@@ -1165,6 +1173,8 @@
     }
     // holding the croak button keeps the throat sac puffed up (half of the 28-tick croak is the peak)
     if (raw.taunt && p.croakT > 0 && p.croakT <= 14 && !stunned) p.croakT = 14;
+    // story: frogs on the chopper's rope or ladder (or inside it) are moved by the story, not by physics
+    if (p.inHeli || p.onRope || p.onLadder) { this.copyPrev(p); return; }
     // being carried: ride along until the stun wears off or you un-ragdoll, then hop free
     if (p.carriedBy) {
       if (this.stillCarried(p) && stunned) {
@@ -1272,6 +1282,7 @@
     // actions
     // one button picks up and throws: empty hands grab, full hands throw (down = drop at your feet, up = high diagonal throw)
     var throwMode = inp.crouch || inp.my > 0.5 ? 'drop' : (inp.my < -0.6 ? 'up' : 'throw');
+    if (p.lockHeld) { if (grabP && this.onPower) this.onPower(p); grabP = false; dropP = false; }
     if (grabP) {
       if (p.carry) this.throwCarry(p, throwMode);
       else if (p.held) { if (!this.tryArmor(p)) this.throwHeld(p, throwMode); }
@@ -1439,6 +1450,7 @@
   W.hit = function (o, by, cause, hy, dir) {
     var head, slot, c;
     if (o.dead || this.noDamage) return false;
+    if (this.guard && this.guard(o, by, cause)) return false;
     if (o.armorT > 0) return false;
     if (cause !== 'explosion' && cause !== 'fire' && cause !== 'laser' && (o.armor.head || o.armor.body)) {
       head = hy === undefined ? false : hy < o.y + o.h * 0.45;
@@ -1455,6 +1467,7 @@
   };
   W.kill = function (p, killer, cause) {
     if (p.dead || this.noDamage) return;
+    if (this.guard && this.guard(p, killer, cause)) return;
     if (!killer && p.lastHitBy && p.lastHitBy !== p && this.tick - p.lastHitT < 240) killer = p.lastHitBy;
     p.dead = true; p.deadT = 0; p.cause = cause; p.stats.deaths++;
     if (killer && killer !== p) killer.stats.kills++; else p.stats.selfKO++;
@@ -1490,10 +1503,11 @@
   };
   W.stunPlayer = function (p, ticks, vx, vy, by) {
     if (p.dead || p.carriedBy) return;
+    if (this.guard && this.guard(p, by, 'stun')) return;
     p.stun = Math.max(p.stun, ticks); p.vx = vx; p.vy = vy; p.ground = false; p.slide = 0;
     if (by && by !== p) { p.lastHitBy = by; p.lastHitT = this.tick; }
     this.rumble(p.idx, Math.min(0.8, 0.3 + ticks / 120), 140);
-    if (p.held) this.releaseHeld(p, vx * 0.4, -2.5);
+    if (p.held && !p.lockHeld) this.releaseHeld(p, vx * 0.4, -2.5);
     if (p.carry) this.dropCarried(p, vx * 0.4, -2);
   };
   W.hitTarget = function (it) {
@@ -1837,6 +1851,7 @@
           }
         }
         pr.dead = true;
+        if (this.chip && !P.explode) this.chip(cx, cy, pr.owner);
         if (P.explode) this.explode(ox, oy, P.explode, pr.owner);
         else if (P.stick) this.decals.push({ x: ox, y: oy, ang: Math.atan2(pr.vy, pr.vx), life: 500 });
         else if (!P.flame) this.burst(ox, oy, 3, { color: '#fff6c9', speed: 1.6, life: 8, grav: 0.05 });
@@ -1858,6 +1873,7 @@
         if (o.carriedBy) continue;
         if (o.dead) { if (P.flame && !(o.burn > 0) && pr.x > o.x - 1 && pr.x < o.x + o.w + 1 && pr.y > o.y - 1 && pr.y < o.y + o.h + 1) this.ignite(o, pr.owner); continue; }
         if (o === pr.owner && (P.rang || (pr.age < 12 && !pr.bounced))) continue;
+        if (this.allied && this.allied(pr.owner, o)) continue;
         if (pr.x > o.x - 1 && pr.x < o.x + o.w + 1 && pr.y > o.y - 1 && pr.y < o.y + o.h + 1) {
           if (P.knock) {
             this.stunPlayer(o, 55, RR.sign(pr.vx || 1) * 8, -4.6, pr.owner);
@@ -2895,6 +2911,968 @@
 })(typeof window !== 'undefined' ? window : this);
 
 
+/* ---- src/story.js ---- */
+/* RIBBIT RUMBLE - story mode "OPERATION LILYPAD" (headless).
+ * A squad of frog heroes (each with a superpower on Y) is dropped by the rescue chopper, fights through
+ * toad-held zones, frees caged frogs (each rescue = +1 life and a new hero) and climbs the chopper's ladder home.
+ * All story, characters, levels and art here are original to Ribbit Rumble. */
+(function (root) {
+  'use strict';
+  var RR = root.RR, T = RR.TILE, COLS = RR.COLS, ROWS = RR.ROWS, TL = RR.TILES;
+  var SKEY = 'ribbit-rumble-story-v1';
+  var clamp = RR.clamp;
+
+  // ------------------------------------------------------------------ the squad
+  RR.HEROES = [
+    { id: 'croak', name: 'CAPTAIN CROAK', color: 0, skin: 0, hat: 13, gun: 'machinegun', power: 'strike', powerName: 'DRAGONFLY STRIKE', desc: 'CALLS IN A BOMBING RUN AHEAD OF HIM.' },
+    { id: 'blaze', name: 'BLAZE', color: 5, skin: 2, hat: 6, gun: 'flamethrower', power: 'inferno', powerName: 'INFERNO RING', desc: 'A RING OF FIRE BURSTS OUT ALL AROUND.' },
+    { id: 'zippy', name: 'ZIPPY', color: 6, skin: 0, hat: 1, gun: 'revolver', power: 'dash', powerName: 'TURBO DASH', desc: 'ZOOMS FORWARD, UNTOUCHABLE, FLATTENING TOADS.' },
+    { id: 'boomer', name: 'BOOMER', color: 3, skin: 3, hat: 3, gun: 'rocket', power: 'slam', powerName: 'MEGA SLAM', desc: 'LEAPS UP AND CRASHES DOWN WITH A SHOCKWAVE.' },
+    { id: 'shade', name: 'SHADE', color: 4, skin: 2, hat: 0, gun: 'sword', power: 'vanish', powerName: 'VANISH', desc: 'TURNS INVISIBLE. TOADS CANNOT SEE HER.' },
+    { id: 'lily', name: 'DOC LILY', color: 1, skin: 0, hat: 11, gun: 'shotgun', power: 'shield', powerName: 'LILY SHIELD', desc: 'A BUBBLE SHIELD FOR HER AND NEARBY FROGS.' },
+    { id: 'zap', name: 'PROFESSOR ZAP', color: 2, skin: 2, hat: 10, gun: 'laser', power: 'thunder', powerName: 'THUNDER CROAK', desc: 'LIGHTNING STRIKES THE NEAREST TOADS.' },
+    { id: 'tank', name: 'TANK', color: 7, skin: 3, hat: 7, gun: 'doublebarrel', power: 'quake', powerName: 'BELLY QUAKE', desc: 'A GROUND-SHAKING CROAK THAT KNOCKS TOADS FLAT.' }
+  ];
+  var START_HEROES = 2, MAX_CHARGES = 5;
+  RR.PROJ.goo = { color: '#c070ff', trail: '#e0c8ff', size: 4, grav: 0.18 };   // the general's slime mortar
+
+  // ------------------------------------------------------------------ the Toadstool Legion
+  RR.TOADS = {
+    e: { kind: 'trooper', name: 'TROOPER', gun: 'pistol', skin: 1, hat: 6, range: 230, pal: { body: '#8a8f4a', dark: '#4a4e22', light: '#d8d89a' } },
+    m: { kind: 'gunner', name: 'GUNNER', gun: 'machinegun', skin: 3, hat: 0, helmet: true, vest: true, range: 220, pal: { body: '#a0703a', dark: '#5a3a1a', light: '#e8c890' } },
+    g: { kind: 'grenadier', name: 'GRENADIER', gun: null, skin: 1, hat: 8, range: 210, pal: { body: '#6a7a8a', dark: '#36404c', light: '#c8d4e0' } },
+    s: { kind: 'sniper', name: 'SNIPER', gun: 'sniper', skin: 2, hat: 14, range: 420, pal: { body: '#4a6a4a', dark: '#223a26', light: '#a8c8a0' } },
+    r: { kind: 'brute', name: 'BRUTE', gun: 'sword', skin: 3, hat: 7, range: 200, pal: { body: '#9a4a5a', dark: '#52222e', light: '#e0a0b0' } },
+    k: { kind: 'boss', name: 'GENERAL GRIMWART', gun: 'machinegun', skin: 3, hat: 4, range: 600, hp: 30, pal: { body: '#7a5aa0', dark: '#3a2650', light: '#d0b8f0' } }
+  };
+  // enemy level (reuses the bot levels): how fast toads react, how often they shoot, how many lives the squad gets
+  var SDIFF = {
+    4: { react: 70, cool: 100, lives: 9, sight: 0.7, shot: 3, burst: 3 },
+    0: { react: 46, cool: 72, lives: 6, sight: 0.85, shot: 3.8, burst: 4 },
+    1: { react: 30, cool: 54, lives: 5, sight: 1, shot: 4.6, burst: 5 },
+    2: { react: 19, cool: 40, lives: 4, sight: 1.1, shot: 5.4, burst: 5 },
+    3: { react: 11, cool: 30, lives: 3, sight: 1.25, shot: 6.2, burst: 6 }
+  };
+  RR.storyDiff = function (d) { return SDIFF[d] || SDIFF[1]; };
+
+  // ------------------------------------------------------------------ missions
+  // Zones are 40 x 22 tiles, written as four 10-column blocks split by '|'. Arena letters as usual
+  // (# dirt that explosions dig through, = one-way, I ice, ~ hazard liquid, ^ spikes, < > conveyor, B crate,
+  // X barrel, J spring, D door), plus story letters: % bedrock, P squad entry / chopper drop, h extraction pad,
+  // c caged frog, a power crate, e trooper, m gunner, g grenadier, s sniper, r brute, k the general.
+  var S = '..........|..........|..........|..........', R = '%%%%%%%%%%|%%%%%%%%%%|%%%%%%%%%%|%%%%%%%%%%';
+  function sky(n) { var a = [], i; for (i = 0; i < n; i++) a.push(S); return a; }
+  RR.STORY_INTRO = ['GENERAL GRIMWART AND HIS TOADSTOOL LEGION', 'HAVE CAGED THE FROGS OF THE GREAT SWAMP.', '',
+    'ONE CHOPPER. ONE SQUAD. EIGHT SUPERPOWERS.', 'OPERATION LILYPAD BEGINS NOW.'];
+  RR.MISSIONS = [
+    { id: 'swamp', name: 'SWAMP DROP', theme: 'jungle',
+      brief: ['THE LEGION HAS A CAMP BY THE RIVER.', 'DROP IN, FREE THE CAGED FROGS', 'AND GET BACK TO THE CHOPPER.'],
+      zones: [
+        sky(7).concat([
+          '..........|..........|.....a....|..........',
+          '..........|..........|...=======|..........',
+          S,
+          '..........|..........|..........|.....c....',
+          '..........|.....e....|..........|...######.',
+          '..........|...======.|..........|...######.',
+          '..........|..........|.e........|..........',
+          '..........|=====.....|.#####....|.......e..',
+          '..........|..........|.#####....|.....#####',
+          '.P....B...|.......e.X|.#####....|.....#####',
+          '######B###|##########|######...#|##########',
+          '##########|##########|######~~~#|##########', R, R, R]),
+        sky(8).concat([
+          '..........|......e...|..........|..........',
+          '..........|....=====.|..........|..........',
+          '..........|..........|..c.......|..........',
+          '..........|..........|=====.....|..........',
+          S,
+          '......e...|..........|......m...|..........',
+          '....=====.|..........|....######|..........',
+          '..........|.....BB...|....######|..........',
+          '.P......X.|.....BB.e.|....######|....h.....',
+          '##########|#~~~######|##########|##########',
+          '##########|#~~~######|##########|##########', R, R, R])
+      ] },
+    { id: 'works', name: 'TOAD WORKS', theme: 'factory',
+      brief: ['GRIMWART BUILDS HIS CAGES HERE,', 'DAY AND NIGHT. SHUT IT DOWN.', 'WATCH OUT FOR GRENADES.'],
+      zones: [
+        [S, S,
+          '..........|##########|##########|##########',
+          S, S,
+          '..........|..........|....g.....|..........',
+          '..........|..........|..=======.|..........',
+          '..........|...e......|..........|....c.....',
+          '..........|.=====....|..........|..######..',
+          S,
+          '..........|..........|..m.......|..........',
+          '..........|.......===|=====.....|=====.e...',
+          '..........|..........|..........|.....####.',
+          '..........|..........|..........|.....####.',
+          '......X...|..m.......|..........|..........',
+          '....######|######>>>>|>>>>######|##..BB....',
+          '.P..######|######....|....######|##..BB..e.',
+          '######%%%%|%%%%%%....|....%%%%%%|%%########',
+          '######%%%%|%%%%%%^^^^|^^^^%%%%%%|%%########', R, R, R],
+        sky(6).concat([
+          '..........|.....s....|..........|..........',
+          '..........|...=====..|..........|..........',
+          S,
+          '..........|..........|.c........|..........',
+          '..........|.........=|=====.....|..........',
+          S,
+          '.....g....|..........|.......m..|..........',
+          '...######.|..........|.....#####|..........',
+          '...######.|....BB....|.....#####|..X.......',
+          '...######.|....BB....|.....#####|.####.....',
+          '.P.######.|e...BB..e.|.....#####|.####.h...',
+          '##########|##########|<<<<######|##########', R, R, R, R])
+      ] },
+    { id: 'frost', name: 'FROSTBITE OUTPOST', theme: 'ice',
+      brief: ['THE LEGION HIDES SNIPERS IN THE SNOW.', 'STAY LOW AND KEEP MOVING.', 'THE ICE IS SLIPPERY.'],
+      zones: [
+        sky(6).concat([
+          '..........|..........|.......s..|..........',
+          '..........|..........|.....IIIII|..........',
+          S,
+          '..........|....c.....|..........|..........',
+          '..........|..IIIIII..|..........|.....e....',
+          '..........|..........|..........|...IIIIII.',
+          S,
+          '.......e..|..........|....m.....|..........',
+          '.....IIIII|..........|..IIIIII..|..........',
+          '..........|..........|..........|.....##...',
+          '.P........|...e...BB.|..........|.e...##...',
+          'IIIIIIIIII|IIIII#####|##..##IIII|IIIIIIIIII',
+          '##########|##########|##~~######|##########', R, R, R]),
+        sky(7).concat([
+          '..........|........c.|..........|..........',
+          '..........|......####|###.......|..........',
+          S,
+          '..........|..........|......s...|..........',
+          '..........|..........|....######|..........',
+          '....m.....|..........|....#.....|..........',
+          '..IIIIII..|..........|==..#.....|..........',
+          '..........|...g......|....#.....|..........',
+          '..........|..IIIII...|....D.....|....X.....',
+          '.P........|..........|.e..D..e..|...###.h..',
+          'IIIIIIIIII|IIIIIIIIII|IIIIIIIIII|IIIIIIIIII',
+          '##########|##########|##########|##########', R, R, R])
+      ] },
+    { id: 'sludge', name: 'SLUDGE CITY', theme: 'sewer',
+      brief: ['THE SWAMP IS BEING POISONED AT THE', 'SLUDGE PLANT. BRUTES GUARD THE CANALS.', 'DO NOT TOUCH THE SLUDGE.'],
+      zones: [
+        sky(8).concat([
+          '..........|..........|..........|....c.....',
+          '..........|......a...|..........|..######..',
+          '..........|...======.|...e......|..........',
+          '..........|..........|.=====....|..........',
+          '..........|..........|..........|......m...',
+          '....e.....|....s.....|..........|....#####.',
+          '...####...|...#####..|..........|....#####.',
+          '...####...|...#####..|......####|....#####.',
+          '.P.####...|...#####.r|....J.####|....#####.',
+          '########~~|~#########|~~~#######|#~~#######',
+          '########~~|~#########|~~~#######|#~~#######', R, R, R]),
+        sky(8).concat([
+          '..........|....g.....|..........|..........',
+          '..........|..=====...|.......c..|..........',
+          '..........|..........|.....#####|..........',
+          S,
+          '..........|..........|..r.......|..........',
+          '......m...|..........|..######..|..........',
+          '....######|..........|..######..|..........',
+          '....######|...BBB....|..######..|...X......',
+          '.P..######|e..BBB.r..|..######..|..####.h..',
+          '##########|########~~|~~########|##########',
+          '##########|########~~|~~########|##########', R, R, R])
+      ] },
+    { id: 'volcano', name: 'MOUNT GRIMWART', theme: 'volcano',
+      brief: ['THE GENERAL WAITS IN HIS VOLCANO FORTRESS.', 'DEFEAT GRIMWART', 'AND THE GREAT SWAMP IS FREE.'],
+      zones: [
+        sky(8).concat([
+          '..........|........s.|..........|..........',
+          '..........|......####|..........|....c.....',
+          '..........|..........|..........|...####...',
+          '..........|..........|....g.....|..........',
+          '..........|..........|..=====...|..........',
+          '.....e....|..........|..........|......m...',
+          '....####..|..........|.......a..|....#####.',
+          '....####..|....m.....|......####|....#####.',
+          '.P..####..|...###..r.|....e.####|....#####.',
+          '#########~|~~########|~~~#######|##########',
+          '#########~|~~########|~~~#######|##########', R, R, R]),
+        sky(9).concat([
+          '....a.....|..........|..........|.....a....',
+          '..======..|..........|..........|...======.',
+          S,
+          '..........|....======|======....|..........',
+          S, S,
+          '.....=====|=.........|.........=|=====.....',
+          '.P........|.........h|..........|.....k....',
+          R, R, R, R, R])
+      ] }
+  ];
+  RR.STORY_ENDING = ['GRIMWART IS BEATEN AND THE CAGES ARE OPEN.', 'THE FROGS OF THE GREAT SWAMP ARE HOME.', '', 'OPERATION LILYPAD: COMPLETE!'];
+
+  // ------------------------------------------------------------------ saved progress
+  RR.storyProgress = function () {
+    var p = RR.storage.get(SKEY, null) || {};
+    return { done: clamp(p.done | 0, 0, RR.MISSIONS.length), heroes: clamp(p.heroes | 0 || START_HEROES, START_HEROES, RR.HEROES.length),
+      best: p.best || {}, seenIntro: !!p.seenIntro };
+  };
+  RR.saveStoryProgress = function (p) { RR.storage.set(SKEY, p); };
+
+  // ------------------------------------------------------------------ zone parsing
+  function zoneRows(z) { return z.map(function (r) { return r.replace(/\|/g, ''); }); }
+  RR.storyZoneRows = zoneRows;
+  RR.buildStoryZone = function (mission, k) {
+    var rows = zoneRows(mission.zones[k]), L = RR.buildLevel({ id: mission.id + '-' + (k + 1), name: mission.name, theme: mission.theme, rows: rows });
+    var r, c, ch, x, y;
+    L.hard = {}; L.foes = []; L.cages = []; L.crates = []; L.pad = null; L.entry = null; L.final = k === mission.zones.length - 1;
+    for (r = 0; r < ROWS; r++) for (c = 0; c < COLS; c++) {
+      ch = (rows[r] || '').charAt(c); x = c * T + T / 2; y = (r + 1) * T;
+      if (ch === '%') { L.grid[r * COLS + c] = TL.SOLID; L.hard[r * COLS + c] = 1; }
+      else if (RR.TOADS[ch]) L.foes.push({ ch: ch, x: x, y: y });
+      else if (ch === 'c') L.cages.push({ x: x, y: y });
+      else if (ch === 'a') L.crates.push({ x: x, y: y });
+      else if (ch === 'h') L.pad = { x: x, y: y };
+      else if (ch === 'P' && !L.entry) L.entry = { x: x, y: y };
+    }
+    if (!L.entry) L.entry = { x: 24, y: 17 * T };
+    return L;
+  };
+
+  // ------------------------------------------------------------------ the story run
+  function Story(cfg) {
+    var i, prog;
+    this.cfg = cfg; cfg.mode = 'story';
+    this.story = true;
+    this.mi = cfg.mission | 0; this.mission = RR.MISSIONS[this.mi];
+    this.n = cfg.players.length;
+    this.rand = RR.makeRng(cfg.seed || ((Date.now() & 0x7fffffff) || 1));
+    this.sd = RR.storyDiff(cfg.diff);
+    this.lives = this.sd.lives + (this.n - 1) * 2;
+    this.prog = prog = RR.storyProgress();
+    this.heroOf = [];
+    for (i = 0; i < this.n; i++) this.heroOf.push(this.pickHero(this.heroOf, -1));
+    this.stats = { kills: 0, rescued: 0, deaths: 0, ticks: 0, unlocked: [] };
+    this.zone = 0; this.state = 'brief'; this.timer = 0; this.banner = ''; this.bannerT = 0; this.sub = ''; this.roundTicks = 999;
+    this.cam = { x: RR.W / 2, y: RR.H / 2, z: 1 };
+    this.fx = []; this.strikes = []; this.bolts = []; this.pops = []; this.marks = []; this.drops = [];
+    this.heli = { x: -120, y: 34, vx: 0, state: 'off', job: null, tx: 0, rope: 0, len: 0, queue: [], riding: [], t: 0, tilt: 0, gunT: 0, groundY: 0 };
+    this.buildZone(0);
+    for (i = 0; i < this.n; i++) this.world.players[i].inHeli = true;   // the squad waits in the chopper until the drop
+    this.cabin();
+  }
+  RR.Story = Story;
+  var P = Story.prototype;
+
+  P.pickHero = function (taken, not) {
+    var n = this.prog.heroes, opts = [], i;
+    for (i = 0; i < n; i++) if (i !== not && taken.indexOf(i) < 0) opts.push(i);
+    if (!opts.length) for (i = 0; i < n; i++) if (i !== not) opts.push(i);
+    if (!opts.length) return 0;
+    return opts[Math.floor(this.rand() * opts.length)];
+  };
+  P.heroes = function () { return this.world.players.slice(0, this.n); };
+  P.foes = function () { return this.world.players.slice(this.n); };
+  P.say = function (txt, sub, t) { this.banner = txt; this.sub = sub || ''; this.bannerT = t || 120; };
+  P.pop = function (x, y, txt, col) {
+    var i, o, moved = true, n = 0;
+    while (moved && n++ < 6) {   // stack texts that would land on top of each other
+      moved = false;
+      for (i = 0; i < this.pops.length; i++) { o = this.pops[i]; if (o.t < 40 && Math.abs(o.y - o.t * 0.4 - y) < 10 && Math.abs(o.x - x) < (o.txt.length + txt.length) * 3.5) { y -= 11; moved = true; } }
+    }
+    this.pops.push({ x: x, y: y, txt: txt, col: col || '#ffd24a', t: 0 });
+  };
+
+  P.buildZone = function (k) {
+    var self = this, L = RR.buildStoryZone(this.mission, k), old = this.world, w, i, p, H, prev;
+    this.zone = k; this.level = L;
+    w = this.world = new RR.World(L, { seed: Math.floor(this.rand() * 1e9) + 1, weapons: ['pistol'], maxParts: this.cfg.maxParts });
+    w.hard = L.hard; w.dirt = true; w.story = this;
+    w.guard = function (p, by, cause) { return self.guard(p, by, cause); };
+    w.allied = function (a, b) { return self.allied(a, b); };
+    w.onPower = function (p) { self.power(p); };
+    var chips = {};   // hero bullets chew through dirt (3 hits a tile), so nobody is ever trapped in a hole
+    w.chip = function (cx, cy, by) {
+      var k = cy * RR.COLS + cx;
+      if (!by || !by.hero || w.hard[k] || cy >= RR.ROWS - 1) return;
+      chips[k] = (chips[k] || 0) + 1;
+      if (chips[k] >= 3) { chips[k] = 0; w.smash(cx, cy); }
+      else w.burst(cx * 16 + 8, cy * 16 + 8, 2, { color: '#7a5a3a', speed: 1.4, life: 14, grav: 0.2, size: 2 });
+    };
+    this.nav = null;
+    for (i = 0; i < this.n; i++) {
+      H = RR.HEROES[this.heroOf[i]];
+      p = w.addPlayer({ name: H.name, color: H.color, skin: H.skin, hat: H.hat });
+      p.hero = true; p.team = 0; p.pi = i;
+      prev = old ? old.players[i] : null;
+      p.charges = prev ? prev.charges : 3; p.out = prev ? prev.out : false;
+      this.setHero(p, this.heroOf[i], true);
+      if (prev && !prev.out) p.charges = prev.charges;
+    }
+    L.foes.forEach(function (f) { self.addFoe(f.ch, f.x, f.y); });
+    this.cages = L.cages.map(function (c, j) { return { x: c.x, y: c.y, open: false, t: 0, color: (j * 3 + k + self.mi) % RR.COLORS.length }; });
+    this.crates = L.crates.map(function (c) { return { x: c.x, y: c.y - 10, vy: 0, taken: false, t: 0 }; });
+    this.pad = L.pad; this.boss = null;
+    for (i = this.n; i < w.players.length; i++) if (w.players[i].boss) this.boss = w.players[i];
+    this.fx.length = 0; this.strikes.length = 0; this.bolts.length = 0; this.pops.length = 0; this.marks.length = 0; this.drops.length = 0;
+    this.heli.state = 'off'; this.heli.queue.length = 0; this.heli.riding.length = 0; this.heli.x = -120;
+    this.extracting = false; this.bossDownT = 0;
+  };
+
+  P.setHero = function (p, hi, quiet) {
+    var H = RR.HEROES[hi], w = this.world;
+    this.heroOf[p.pi] = hi;
+    p.heroI = hi; p.name = H.name; p.color = H.color; p.skin = H.skin; p.hat = H.hat; p.hatOff = false;
+    if (p.held) { p.held.dead = true; p.held.held = null; p.held = null; }
+    this.equip(p, H.gun);
+    p.shieldT = 0; p.cloakT = 0; p.dashT = 0; p.slam = 0; p.powerCd = 0;
+    if (!quiet) { p.charges = 3; p.fx.spawn = 24; w.burst(p.x + p.w / 2, p.y + 6, 16, { color: '#ffffff', speed: 2.6, life: 22, grav: 0, size: 2 }); }
+  };
+  P.equip = function (p, gun) {
+    var it = this.world.spawnItem(gun, p.x + p.w / 2, p.y + p.h);
+    it.held = p; it.story = true; p.held = it; p.lockHeld = true;
+    return it;
+  };
+
+  P.addFoe = function (ch, x, y) {
+    var w = this.world, d = RR.TOADS[ch], e = w.addPlayer({ name: d.name, color: 7, skin: d.skin, hat: d.hat, bot: true });
+    e.enemy = true; e.team = 1; e.kind = d.kind; e.pal = d.pal; e.lookHelmet = !!d.helmet; e.toad = ch;
+    w.placePlayer(e, { x: x, y: y });
+    e.ai = { dir: this.rand() < 0.5 ? -1 : 1, t: Math.floor(this.rand() * 90), walk: false, target: null, react: 0, alertT: 0, huhT: 0, lost: 0, cool: 20 + Math.floor(this.rand() * 40), burst: 0, aim: 0, phase: 0, phaseT: 0, called: 0 };
+    e.face = e.ai.dir;
+    if (d.gun) this.equip(e, d.gun);
+    if (d.vest) e.armor.body = true;
+    if (d.kind === 'boss') {
+      e.w = 20; e.h = 28; e.x = x - e.w / 2; e.y = y - e.h; e.scale = 2; e.boss = true;
+      e.hp = e.maxHp = Math.round(d.hp * (1 + 0.4 * (this.n - 1)) * (this.sd.lives >= 6 ? 0.75 : 1));
+    }
+    return e;
+  };
+
+  // ------------------------------------------------------------------ who can hurt whom
+  P.allied = function (a, b) {
+    if (b.inHeli || b.onRope || b.onLadder) return true;
+    return !!(a && (a.hero || a.enemy) && a.team === b.team);
+  };
+  P.guard = function (p, by, cause) {
+    if (p.inHeli || p.onRope || p.onLadder) return true;
+    if (p.hero) {
+      if (cause === 'lava' || cause === 'fall' || cause === 'sudden') return false;
+      if (by && by.hero) return true;
+      if (cause === 'ignite' && !by) return true;   // burning crates and floor flames do not set heroes alight
+      if (p.shieldT > 0 || p.dashT > 0 || p.safeT > 0) {
+        if (cause !== 'stun' && p.shieldT > 0) this.world.burst(p.x + p.w / 2, p.y + 6, 6, { color: '#9fe8ff', speed: 2, life: 12, grav: 0 });
+        return true;
+      }
+      return false;
+    }
+    if (p.enemy) {
+      if (by && by.enemy) return true;
+      if (p.boss) {
+        if (p.hp <= 0) return false;
+        if (cause === 'stun' || cause === 'ignite') return true;
+        if (p.hurtT > 0) return true;
+        this.damageBoss(p, cause === 'explosion' ? 3 : 1);
+        return p.hp > 0;
+      }
+    }
+    return false;
+  };
+  P.damageBoss = function (b, n) {
+    var w = this.world;
+    b.hp = Math.max(0, b.hp - n); b.hurtT = 5;
+    w.burst(b.x + b.w / 2, b.y + 8, 5, { color: '#ffffff', speed: 2.2, life: 10, grav: 0 });
+    w.sfx('clang', b.x, 0.7);
+    if (b.hp <= 0 && !b.dead) w.kill(b, null, 'shot');
+  };
+
+  // ------------------------------------------------------------------ superpowers (Y)
+  P.power = function (p) {
+    var w = this.world, H = RR.HEROES[p.heroI];
+    if (!p.hero || p.dead || p.onRope || p.onLadder || p.inHeli || p.powerCd > 0) return;
+    if (this.state !== 'play' && this.state !== 'extract' && this.state !== 'zonein') return;
+    if (p.charges <= 0) { w.sfx('empty', p.x); w.rumble(p.idx, 0.08, 40); this.pop(p.x + p.w / 2, p.y - 12, 'NO POWER!', '#ff6070'); return; }
+    p.charges--; p.powerCd = 30; p.powerT = 50;
+    this.pop(p.x + p.w / 2, p.y - 14, H.powerName, RR.COLORS[H.color].light);
+    w.rumble(p.idx, 0.6, 200, 0.6);
+    POWERS[H.power].call(this, w, p);
+  };
+  function cxOf(p) { return p.x + p.w / 2; }
+  function cyOf(p) { return p.y + p.h / 2; }
+  var POWERS = {
+    strike: function (w, p) {
+      this.strikes.push({ x0: cxOf(p), dir: p.face, t: 0, n: 0, owner: p });
+      this.fx.push({ kind: 'plane', x: p.face > 0 ? -60 : RR.W + 60, y: 22, dir: p.face, t: 0, life: 130 });
+      w.sfx('strike', p.x);
+    },
+    inferno: function (w, p) {
+      var k, a, Pd = RR.PROJ.flame, i, e, cx = cxOf(p), cy = cyOf(p), r, c;
+      for (k = 0; k < 18; k++) {
+        a = k / 18 * Math.PI * 2;
+        w.projs.push({ type: 'flame', def: Pd, x: cx, y: cy, vx: Math.cos(a) * 4.4, vy: Math.sin(a) * 4.4, owner: p, life: 28, age: 0, bounces: 0, bounced: false, dead: false });
+      }
+      for (i = this.n; i < w.players.length; i++) { e = w.players[i]; if (RR.dist(cxOf(e), cyOf(e), cx, cy) < 64) w.ignite(e, p); }
+      for (r = Math.floor(cy / T) - 3; r <= Math.floor(cy / T) + 3; r++) for (c = Math.floor(cx / T) - 3; c <= Math.floor(cx / T) + 3; c++) w.igniteTile(c, r);
+      this.fx.push({ kind: 'ring', x: cx, y: cy, r: 70, col: '#ff8a3c', t: 0, life: 22 });
+      w.sfx('ignite', p.x); w.sfx('flame', p.x);
+    },
+    dash: function (w, p) { p.dashT = 20; p.vy = 0; w.sfx('dash', p.x); },
+    slam: function (w, p) { p.vy = -9.6; p.ground = false; p.slam = 1; w.sfx('jump2', p.x, 0.7); },
+    vanish: function (w, p) {
+      var i, e;
+      p.cloakT = 330; w.sfx('vanish', p.x);
+      w.burst(cxOf(p), cyOf(p), 14, { color: '#a86bff', speed: 1.8, life: 24, grav: -0.02, size: 2, kind: 4 });
+      for (i = this.n; i < w.players.length; i++) { e = w.players[i]; if (e.ai && e.ai.target === p) { e.ai.target = null; e.ai.huhT = 60; } }
+    },
+    shield: function (w, p) {
+      var i, h;
+      for (i = 0; i < this.n; i++) { h = w.players[i]; if (!h.dead && !h.inHeli && RR.dist(cxOf(h), cyOf(h), cxOf(p), cyOf(p)) < 150) h.shieldT = 420; }
+      this.fx.push({ kind: 'ring', x: cxOf(p), y: cyOf(p), r: 150, col: '#9fe8ff', t: 0, life: 24 });
+      w.sfx('shield', p.x);
+    },
+    thunder: function (w, p) {
+      var list = [], i, e, d;
+      for (i = this.n; i < w.players.length; i++) { e = w.players[i]; d = RR.dist(cxOf(e), cyOf(e), cxOf(p), cyOf(p)); if (!e.dead && d < 360) list.push({ e: e, d: d }); }
+      list.sort(function (a, b) { return a.d - b.d; });
+      for (i = 0; i < list.length && i < 5; i++) this.bolts.push({ tgt: list[i].e, t: -i * 7, owner: p });
+      if (!list.length) this.bolts.push({ tgt: null, x: cxOf(p) + p.face * 60, t: 0, owner: p });
+      w.sfx('charge', p.x);
+    },
+    quake: function (w, p) {
+      var i, e, d, dir, cx = cxOf(p), fy = p.y + p.h, r, c;
+      for (i = this.n; i < w.players.length; i++) {
+        e = w.players[i]; if (e.dead) continue;
+        d = RR.dist(cxOf(e), cyOf(e), cx, cyOf(p)); dir = cxOf(e) < cx ? -1 : 1;
+        if (d < 46) { if (e.boss) this.damageBoss(e, 3); else w.hit(e, p, 'quake', e.y + 4, dir); }
+        else if (d < 240) { if (e.boss) this.damageBoss(e, 2); else w.stunPlayer(e, 110, dir * 6, -5, p); }
+      }
+      for (r = Math.floor(fy / T) - 2; r <= Math.floor(fy / T) + 1; r++) for (c = Math.floor(cx / T) - 4; c <= Math.floor(cx / T) + 4; c++) if (w.tile(c, r) === TL.CRATE || w.tile(c, r) === TL.GLASS) w.smash(c, r);
+      this.fx.push({ kind: 'ring', x: cx, y: fy - 4, r: 240, col: '#ffd24a', t: 0, life: 26, flat: true });
+      w.shake = Math.max(w.shake, 16); w.sfx('quake', p.x);
+      for (i = 0; i < 18; i++) w.addPart(cx + (this.rand() - 0.5) * 200, fy - 2, (this.rand() - 0.5) * 2, -2 - this.rand() * 3, 30, '#b9a070', 2, 0.25);
+    }
+  };
+
+  // timers and effects that run every tick for the heroes
+  P.heroTick = function (p) {
+    var w = this.world, i, e, b, k;
+    if (p.powerCd > 0) p.powerCd--;
+    if (p.powerT > 0) p.powerT--;
+    if (p.safeT > 0) p.safeT--;
+    if (p.shieldT > 0) p.shieldT--;
+    if (p.cloakT > 0) p.cloakT--;
+    if (p.held && p.held.story && p.held.ammo < p.held.def.ammo) p.held.ammo = p.held.def.ammo;
+    if (p.dead) { p.dashT = 0; p.slam = 0; return; }
+    if (p.dashT > 0) {
+      p.dashT--; p.vy = 0;
+      k = Math.floor((p.face > 0 ? p.x + p.w + 4 : p.x - 4) / 16);   // crates and glass in the way burst apart
+      for (i = Math.floor(p.y / 16); i <= Math.floor((p.y + p.h - 1) / 16); i++) { e = w.tile(k, i); if (e === RR.TILES.CRATE || e === RR.TILES.GLASS) w.smash(k, i); }
+      w.moveX(p, p.face * 6.5);
+      if ((p.dashT & 1) === 0) this.fx.push({ kind: 'ghost', x: cxOf(p), y: p.y + p.h, face: p.face, color: p.color, skin: p.skin, hat: p.hat, t: 0, life: 12 });
+      for (i = this.n; i < w.players.length; i++) {
+        e = w.players[i];
+        if (!e.dead && e.x < p.x + p.w + 6 && e.x + e.w > p.x - 6 && e.y < p.y + p.h && e.y + e.h > p.y) {
+          if (e.boss) { if (!(e.hurtT > 0)) this.damageBoss(e, 2); } else w.hit(e, p, 'dash', e.y + 4, p.face);
+        }
+      }
+      if (p.dashT === 0) p.vx = p.face * 2;
+    }
+    if (p.slam === 1 && p.vy > 0) p.slam = 2;
+    if (p.slam === 2) {
+      if (p.ground) {
+        p.slam = 0;
+        b = p.y + p.h - 4;
+        w.explode(cxOf(p), b, 36, p);
+        for (i = this.n; i < w.players.length; i++) { e = w.players[i]; if (!e.dead && Math.abs(cxOf(e) - cxOf(p)) < 120 && Math.abs(e.y + e.h - (p.y + p.h)) < 40) { if (e.boss) this.damageBoss(e, 2); else w.stunPlayer(e, 90, (cxOf(e) < cxOf(p) ? -5 : 5), -4.5, p); } }
+        this.fx.push({ kind: 'ring', x: cxOf(p), y: p.y + p.h - 2, r: 120, col: '#ffd24a', t: 0, life: 20, flat: true });
+        w.shake = Math.max(w.shake, 14);
+      } else p.vy = Math.max(p.vy, 8.5);
+    }
+  };
+
+  // ------------------------------------------------------------------ toad brains
+  P.seeHero = function (e) {
+    var w = this.world, best = null, bd = 1e9, i, h, dx, dy, ad, range = RR.TOADS[e.toad].range * this.sd.sight;
+    for (i = 0; i < this.n; i++) {
+      h = w.players[i];
+      if (h.dead || h.inHeli || h.onRope || h.onLadder || h.cloakT > 0) continue;
+      dx = cxOf(h) - cxOf(e); dy = (h.y + h.h) - (e.y + e.h); ad = Math.abs(dx);
+      if (ad > range || Math.abs(dy) > (e.toad === 's' ? 120 : 90)) continue;
+      if (ad > 56 && (dx > 0 ? 1 : -1) !== e.face && !e.boss) continue;
+      if (!w.los(cxOf(e), e.y + 4, cxOf(h), h.y + 5)) continue;
+      if (ad < bd) { bd = ad; best = h; }
+    }
+    return best;
+  };
+  function ahead(w, e, dir) {
+    var fx = dir > 0 ? e.x + e.w + 2 : e.x - 2, feet = e.y + e.h;
+    return { wall: RR.isSolidTile(w.tileAt(fx, e.y + e.h - 4)) || RR.isSolidTile(w.tileAt(fx, e.y + 2)),
+      floor: (function () { var t = w.tileAt(fx, feet + 4); return RR.isSolidTile(t) || RR.isOneWayTile(t); })(),
+      hazard: (function () { var t = w.tileAt(fx, feet + 4); return t === TL.LAVA || t === TL.SPIKE; })() };
+  }
+  P.think = function (e) {
+    var w = this.world, a = e.ai, inp = e.inp, sd = this.sd, t, dx, dy, ad, see, h, g, k;
+    inp.mx = 0; inp.my = 0; inp.jump = false; inp.fire = false; inp.crouch = false; inp.taunt = false; inp.grab = false; inp.drop = false; inp.strafe = false; inp.ragdoll = false;
+    if (e.hurtT > 0) e.hurtT--;
+    if (a.alertT > 0) a.alertT--;
+    if (a.huhT > 0) a.huhT--;
+    if (e.held && e.held.story && e.held.ammo < e.held.def.ammo) e.held.ammo = e.held.def.ammo;
+    if (e.dead || e.stun > 0 || e.rag || w.frozen) return;
+    if (e.boss) { this.thinkBoss(e); return; }
+    see = this.seeHero(e);
+    if (see) {
+      if (!a.target) { a.react = Math.round(sd.react * (e.toad === 's' ? 1.3 : 1) * (0.8 + this.rand() * 0.4)); a.alertT = 40; w.sfx('alert', e.x); }
+      a.target = see; a.lost = 0;
+    } else if (a.target) {
+      if (a.target.dead || a.target.cloakT > 0 || a.target.inHeli || a.target.onRope || a.target.onLadder || ++a.lost > 160) { a.target = null; a.huhT = 50; }
+    }
+    t = a.target;
+    if (!t) {   // patrol: stroll, pause, turn at walls and ledges
+      a.aim = 0;
+      if (--a.t <= 0) { a.walk = !a.walk; a.t = a.walk ? 60 + Math.floor(this.rand() * 90) : 40 + Math.floor(this.rand() * 80); if (!a.walk && this.rand() < 0.5) a.dir = -a.dir; }
+      if (a.walk && e.ground) { k = ahead(w, e, a.dir); if (k.wall || !k.floor || k.hazard) { a.dir = -a.dir; a.walk = false; a.t = 30; } else inp.mx = a.dir * 0.42; }
+      if (!a.walk) e.face = a.dir;
+      return;
+    }
+    dx = cxOf(t) - cxOf(e); dy = (t.y + t.h) - (e.y + e.h); ad = Math.abs(dx);
+    e.face = dx > 0 ? 1 : -1; a.dir = e.face;
+    if (a.react > 0) { a.react--; return; }
+    k = ahead(w, e, e.face);
+    if (e.toad === 'r') {   // brute: charge and swing
+      if (e.ground && !k.hazard && (k.floor || ad < 30)) inp.mx = e.face * 0.95;
+      if (k.wall && e.ground && dy < 8) inp.jump = true;
+      if (ad < 26 && Math.abs(dy) < 18 && --a.cool <= 0) { inp.fire = true; a.cool = 16; }
+      return;
+    }
+    if (e.toad === 'g') {   // grenadier: lob pods in an arc
+      if (--a.cool <= 0) { this.lob(e, t); a.cool = Math.round(sd.cool * 1.7 + this.rand() * 30); }
+      if (ad < 70 && e.ground) { h = ahead(w, e, -e.face); if (h.floor && !h.wall && !h.hazard) inp.mx = -e.face * 0.5; }
+      return;
+    }
+    // shooters: walk closer if far, aim up at frogs right above, fire in bursts / single shots
+    if (ad > (e.toad === 's' ? 330 : 170) && e.ground && k.floor && !k.wall && !k.hazard) inp.mx = e.face * 0.5;
+    var up = dy < -30 && ad < 34, level = Math.abs((t.y + t.h / 2) - (e.y + 6)) < 12 || up;
+    if (up) inp.my = -1;
+    if (!level) { a.aim = 0; return; }
+    if (e.toad === 's') {
+      a.aim++;
+      if (a.aim > 46 && --a.cool <= 0) { inp.fire = true; a.aim = 0; a.cool = Math.round(sd.cool * 1.5); }
+      return;
+    }
+    if (e.toad === 'm') {
+      if (a.burst > 0) { a.burst--; inp.fire = true; }
+      else if (--a.cool <= 0) { a.burst = 22; a.cool = Math.round(sd.cool * 1.5 + this.rand() * 20); }
+      return;
+    }
+    if (--a.cool <= 0) { inp.fire = true; a.cool = Math.round(sd.cool + this.rand() * 24); }
+  };
+  P.lob = function (e, t) {
+    var w = this.world, g = w.spawnItem('grenade', cxOf(e), e.y + 4), dx = cxOf(t) - cxOf(e), dy = (t.y + t.h) - (e.y + e.h);
+    g.fuse = 72; g.thrownBy = e; g.thrown = 50; g.noPick = 999;
+    g.vx = clamp(dx / 34, -5.5, 5.5); g.vy = clamp(-3.2 - Math.abs(dx) / 70 + dy / 60, -7.5, -1.5);
+    w.sfx('throw', e.x); e.throwT = 9;
+  };
+  // General Grimwart: walk and spray, volley of rockets, a stomping leap, and he calls troopers when hurt
+  P.thinkBoss = function (b) {
+    var w = this.world, a = b.ai, inp = b.inp, t = null, bd = 1e9, i, h, dx, d, k, sp;
+    for (i = 0; i < this.n; i++) { h = w.players[i]; if (h.dead || h.inHeli || h.onRope || h.cloakT > 0) continue; d = Math.abs(cxOf(h) - cxOf(b)); if (d < bd) { bd = d; t = h; } }
+    if (!a.target && t) { a.target = t; a.alertT = 60; a.react = 100; w.sfx('alarm', b.x); this.say('GENERAL GRIMWART!', 'BLAST HIM WITH EVERYTHING YOU HAVE', 150); }
+    a.target = t || a.target;
+    if (!t) return;
+    if (a.react > 0) { a.react--; return; }
+    dx = cxOf(t) - cxOf(b);
+    b.face = dx > 0 ? 1 : -1;
+    a.phaseT++;
+    if (a.phase === 0) {          // advance, mark the frog's spot with a crosshair, then lob slime onto it (move away!)
+      k = ahead(w, b, b.face);
+      i = a.phaseT % 90;
+      if (Math.abs(dx) > 70 && b.ground && k.floor && !k.wall && i < 30) inp.mx = b.face * 0.45;
+      if (i === 20) { a.alertT = 24; a.aimX = cxOf(t); this.marks.push({ x: a.aimX, t: 0, life: 44 + this.sd.burst * 6 + 30 }); w.sfx('alert', b.x); }
+      if (i >= 44 && i < 44 + this.sd.burst * 6 && (i - 44) % 6 === 0 && a.aimX !== undefined) this.bossShot(b, a.aimX + (this.rand() - 0.5) * 22);
+      if (a.phaseT > 178) { a.phase = 1; a.phaseT = 0; }
+    } else if (a.phase === 1) {   // air raid: three marked spots around the frog, then bombs fall from the sky
+      if (a.phaseT === 15) {
+        w.sfx('alarm', b.x); this.pop(cxOf(b), b.y - 40, 'AIR RAID!', '#ff6070');
+        for (k = -1; k <= 1; k++) { d = clamp(cxOf(t) + k * 56, 20, RR.W - 20); this.marks.push({ x: d, t: 0, life: 70 }); this.drops.push({ x: d, t: 40 + (k + 1) * 8, owner: b }); }
+      }
+      if (a.phaseT > 110) { a.phase = 2; a.phaseT = 0; }
+    } else if (a.phase === 2) {   // leap and stomp
+      if (a.phaseT === 1 && b.ground) { b.vy = -8.8; b.vx = clamp(dx / 30, -4, 4); b.ground = false; a.leap = true; w.sfx('jump2', b.x, 0.5); }
+      if (a.leap && a.phaseT > 6) { inp.mx = clamp(dx / 40, -1, 1); }
+      if (a.leap && a.phaseT > 8 && b.ground) {
+        a.leap = false;
+        w.shake = Math.max(w.shake, 14); w.sfx('quake', b.x);
+        this.fx.push({ kind: 'ring', x: cxOf(b), y: b.y + b.h - 2, r: 110, col: '#d0b8f0', t: 0, life: 20, flat: true });
+        for (i = 0; i < this.n; i++) { h = w.players[i]; if (!h.dead && h.ground && Math.abs(cxOf(h) - cxOf(b)) < 110 && Math.abs(h.y + h.h - (b.y + b.h)) < 30) w.stunPlayer(h, 50, (cxOf(h) < cxOf(b) ? -5 : 5), -4, b); }
+      }
+      if (a.phaseT > 80 && !a.leap) { a.phase = b.hp < b.maxHp * (a.called ? 0.35 : 0.65) && a.called < 2 ? 3 : 0; a.phaseT = 0; }
+    } else {                      // call reinforcements from the sky
+      if (a.phaseT === 10) { a.called = (a.called || 0) + 1; w.sfx('alarm', b.x); this.say('REINFORCEMENTS!', '', 70); sp = this.addFoe(a.called === 1 ? 'e' : 'g', 160 + this.rand() * 320, 40); sp.y = -20; sp.ai.react = 60; }
+      if (a.phaseT > 60) { a.phase = 0; a.phaseT = 0; }
+    }
+  };
+  P.bossShot = function (b, x) {
+    var w = this.world, g = RR.PROJ.goo.grav, mx = cxOf(b) + b.face * 16, my = b.y + 4, ty = this.groundBelow(x) - 6, dx = x - mx, dy = ty - my, tt = clamp(Math.abs(dx) / this.sd.shot, 34, 80);
+    b.face = dx > 0 ? 1 : -1;
+    w.projs.push({ type: 'goo', def: RR.PROJ.goo, x: mx, y: my, vx: dx / tt, vy: (dy - 0.5 * g * tt * tt) / tt, owner: b, life: 240, age: 0, bounces: 0, bounced: false, dead: false });
+    w.sfx('throw', b.x); b.fireT = 5;
+  };
+  P.bossRocket = function (b, t) {
+    var w = this.world, Pd = RR.PROJ.rocket, x = cxOf(b) + b.face * 16, y = b.y + 8, dx = cxOf(t) - x, dy = (t.y + 6) - y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+    w.projs.push({ type: 'rocket', def: Pd, x: x, y: y, vx: dx / d * 3.2, vy: dy / d * 3.2, owner: b, life: 170, age: 0, bounces: 0, bounced: false, dead: false });
+    w.sfx('rocket', b.x); b.fireT = 5;
+  };
+
+  // ------------------------------------------------------------------ the rescue chopper
+  P.groundBelow = function (x) {
+    var w = this.world, cx = Math.floor(x / T), cy, t;
+    for (cy = 3; cy < ROWS; cy++) { t = w.tile(cx, cy); if ((RR.isSolidTile(t) || RR.isOneWayTile(t)) && !RR.isSolidTile(w.tile(cx, cy - 1))) return cy * T; }
+    return 17 * T;
+  };
+  P.callHeli = function (job, tx) {
+    var h = this.heli;
+    h.job = job; h.tx = clamp(tx, 76, RR.W - 64); h.groundY = this.groundBelow(h.tx);
+    if (h.state === 'off') { h.x = h.tx < RR.W / 2 ? -110 : RR.W + 110; h.y = 30; h.state = 'in'; h.rope = 0; }
+    else if (h.state === 'out') h.state = 'in';
+    h.t = 0;
+  };
+  P.board = function (p) {
+    var w = this.world;
+    if (p.dead) { w.revive(p, { x: this.heli.x, y: 20 }); this.setHero(p, this.pickHero(this.heroOf, p.heroI)); p.charges = 3; }
+    p.pending = false; p.onRope = false; p.onLadder = false; p.inHeli = true;
+  };
+  P.deliver = function (p) { this.heli.queue.push(p); p.pending = true; if (this.heli.state === 'off' || this.heli.state === 'out') this.callHeli('drop', this.level.entry.x); };
+  P.updateHeli = function () {
+    var h = this.heli, w = this.world, i, p, top, dx, e, best, bd, d, Pd, was = h.state;
+    h.t++;
+    this.cabin();
+    if (h.state === 'off') return;
+    if (h.state !== 'off' && (w.tick % 7) === 0) w.sfx('rotor', h.x, h.state === 'hover' ? 1 : 0.8);
+    if (h.state === 'in') {
+      dx = h.tx - h.x; h.vx = clamp(dx * 0.045, -4.2, 4.2); h.x += h.vx; h.y += (34 - h.y) * 0.05;
+      if (Math.abs(dx) < 1.5) { h.state = 'hover'; h.t = 0; h.vx = 0; }
+    } else if (h.state === 'hover') {
+      h.x += (h.tx - h.x) * 0.2; h.vx *= 0.8; h.y = 34 + Math.sin(h.t * 0.07) * 2;
+      top = h.y + 14;
+      h.len = Math.max(0, h.groundY - top - (h.job === 'extract' ? 26 : 0));
+      if (h.rope < h.len) h.rope = Math.min(h.len, h.rope + 5);
+      if (h.job === 'drop') this.ropeRiders(top);
+      else this.ladderRiders(top);
+      // door gunner: covers the squad while the chopper hangs around
+      if (--h.gunT <= 0) {
+        best = null; bd = 270;
+        for (i = this.n; i < w.players.length; i++) { e = w.players[i]; d = RR.dist(cxOf(e), cyOf(e), h.x, h.y + 10); if (!e.dead && d < bd && w.los(h.x, h.y + 16, cxOf(e), cyOf(e))) { bd = d; best = e; } }
+        if (best && w.players[0]) {
+          Pd = RR.PROJ.bullet; dx = cxOf(best) - h.x; d = RR.dist(cxOf(best), cyOf(best), h.x, h.y + 16) || 1;
+          w.projs.push({ type: 'bullet', def: Pd, x: h.x + (dx > 0 ? 14 : -14), y: h.y + 16, vx: dx / d * 8, vy: (cyOf(best) - h.y - 16) / d * 8, owner: w.players[0], life: 60, age: 0, bounces: 0, bounced: false, dead: false });
+          w.sfx('pistol', h.x); h.gunT = 30; h.flash = 4;
+        } else h.gunT = 10;
+      }
+      if (h.flash > 0) h.flash--;
+    } else if (h.state === 'out' || h.state === 'leave') {
+      h.vx += h.state === 'leave' ? 0.045 : 0.12; h.x += h.vx; h.y -= h.state === 'leave' ? 0.35 : 0.15;
+      if (h.rope > 0) h.rope = Math.max(0, h.rope - 8);
+      for (i = 0; i < h.riding.length; i++) { p = h.riding[i]; p.x = h.x - p.w / 2; p.y = h.y; }
+      if (h.x > RR.W + 140) { h.state = 'off'; if (was === 'out' && h.queue.length) this.callHeli('drop', this.level.entry.x); }
+    }
+    h.tilt = clamp(h.vx * 0.05, -0.22, 0.22);
+    this.cabin();
+  };
+  // frogs inside the cabin ride along, hidden and safe (kept inside the arena so physics never sees them in a wall)
+  P.cabin = function () {
+    var h = this.heli, w = this.world, i, p;
+    for (i = 0; i < this.n; i++) { p = w.players[i]; if (p.inHeli) { p.x = clamp(h.x, 12, RR.W - 12) - p.w / 2; p.y = 8; p.vx = 0; p.vy = 0; } }
+  };
+  P.ropeRiders = function (top) {
+    var h = this.heli, w = this.world, p, i, sliding = 0, last = null, ok;
+    for (i = 0; i < this.n; i++) { p = w.players[i]; if (p.onRope) { sliding++; last = p; } }
+    if (h.rope >= h.len && h.queue.length && (!last || last.y > top + 26)) {
+      p = h.queue.shift();
+      if (p.dead) { w.revive(p, { x: h.x, y: top + p.h + 1 }); this.setHero(p, this.pickHero(this.heroOf, p.heroI)); p.charges = 3; }
+      p.inHeli = false; p.onRope = true; p.pending = false; p.x = h.x - p.w / 2; p.y = top + 2; p.vx = p.vy = 0; p.face = 1;
+      w.sfx('rope', h.x);
+    }
+    sliding = 0;
+    for (i = 0; i < this.n; i++) {
+      p = w.players[i];
+      if (!p.onRope) continue;
+      sliding++;
+      p.x = h.x - p.w / 2 + Math.sin(h.t * 0.1) * 0.5; p.vx = 0; p.vy = 0; p.y += 2.8; p.ground = false;
+      ok = p.y + p.h >= h.groundY - 1;
+      if (ok) { p.onRope = false; p.y = h.groundY - p.h; p.safeT = 100; p.fx.squash = 1; p.fx.spawn = 0; w.burst(cxOf(p), h.groundY, 8, { color: '#e8e8e8', speed: 1.4, life: 16, grav: 0.05 }); w.rumble(p.idx, 0.3, 90); }
+    }
+    if (!sliding && !h.queue.length && h.rope >= h.len && h.t > 30) { h.state = 'out'; h.vx = 0.4; if (this.state === 'drop') { this.state = 'play'; this.say('HOP TO IT!', 'FREE THE FROGS, RUN RIGHT, GET OUT ALIVE', 110); } }
+  };
+  P.ladderRiders = function (top) {
+    var h = this.heli, w = this.world, p, i, x0 = h.x - 7, x1 = h.x + 7, y1 = top + h.rope, alive = 0, aboard = 0;
+    for (i = 0; i < this.n; i++) {
+      p = w.players[i];
+      if (p.inHeli) { aboard++; alive++; continue; }
+      if (p.dead) continue;
+      alive++;
+      if (!p.onLadder && h.rope >= h.len && p.x + p.w > x0 && p.x < x1 && p.y < y1 + 4 && p.y + p.h > top) { p.onLadder = true; w.sfx('rope', h.x); w.rumble(p.idx, 0.3, 80); }
+      if (p.onLadder) {
+        p.x += (h.x - p.w / 2 - p.x) * 0.4; p.vx = 0; p.vy = 0; p.y -= 1.9; p.ground = false;
+        if (p.y <= top) { p.onLadder = false; p.inHeli = true; aboard++; w.sfx('pickup', h.x); this.pop(h.x, h.y - 18, 'ABOARD!', '#7dff4a'); }
+      }
+    }
+    if (aboard > 0 && aboard === alive) {
+      h.state = 'leave'; h.vx = 0.3; h.riding = [];
+      this.state = 'leaving'; this.timer = 210; w.sfx('roundWin');
+      this.say('WE ARE OUT OF HERE!', '', 120);
+    }
+  };
+
+  // ------------------------------------------------------------------ main step
+  P.update = function (getInput) {
+    var w = this.world, i, p, src, inp, e, ev, k, alive, waiting, c, h = this.heli;
+    if (this.bannerT > 0) this.bannerT--;
+    if (this.state === 'won' || this.state === 'failed') { this.timer++; this.updateCamera(); return; }
+    if (this.state === 'brief') {
+      this.timer++; w.frozen = true;
+      this.updateCamera(true);
+      return;
+    }
+    if (this.state === 'zoneout') {
+      if (--this.timer <= 0) this.enterZone(this.zone + 1);
+      return;
+    }
+    this.stats.ticks++;
+    // inputs
+    for (i = 0; i < this.n; i++) {
+      p = w.players[i]; inp = p.inp;
+      src = getInput ? getInput(i) : null;
+      if (src && !p.onRope && !p.onLadder && !p.inHeli) { inp.mx = src.mx; inp.my = src.my; inp.jump = !!src.jump; inp.grab = !!src.grab; inp.fire = !!src.fire; inp.drop = !!src.drop; inp.crouch = !!src.crouch; inp.taunt = !!src.taunt; inp.strafe = !!src.strafe; inp.ragdoll = !!src.ragdoll; inp.pitch = src.pitch || 0; }
+      else { inp.mx = 0; inp.my = 0; inp.jump = inp.grab = inp.fire = inp.drop = inp.crouch = inp.strafe = inp.ragdoll = false; inp.taunt = !!(src && src.taunt); inp.pitch = 0; }
+      if (p.slam === 2 || p.dashT > 0) inp.mx = 0;
+    }
+    for (i = this.n; i < w.players.length; i++) this.think(w.players[i]);
+    if (this.state === 'zonein') { if (--this.timer <= 0) this.state = 'play'; }
+    w.frozen = false;
+    w.update();
+    for (i = 0; i < this.n; i++) this.heroTick(w.players[i]);
+    this.updateHeli();
+    this.updateStrikes();
+    this.updateBits();
+    // weapons the heroes and toads carry never lie around
+    for (i = 0; i < w.items.length; i++) if (w.items[i].story && !w.items[i].held) { w.items[i].dead = true; w.burst(w.items[i].x + 4, w.items[i].y + 2, 4, { color: '#ffffff', speed: 1, life: 10, grav: 0 }); }
+    // what happened this tick
+    for (k = 0; k < w.events.length; k++) {
+      ev = w.events[k];
+      if (ev.type !== 'kill') continue;
+      e = w.players[ev.victim];
+      if (e && e.enemy) this.foeDown(e, ev.killer >= 0 ? w.players[ev.killer] : null);
+      else if (e && e.hero) { this.stats.deaths++; e.deadT = 0; this.pop(cxOf(e), e.y - 10, e.name + ' DOWN!', '#ff6070'); }
+    }
+    w.events.length = 0;
+    // heroes: respawn by chopper while lives last
+    alive = 0; waiting = 0;
+    for (i = 0; i < this.n; i++) {
+      p = w.players[i];
+      if (!p.dead || p.inHeli) { alive++; continue; }
+      if (p.pending) { waiting++; continue; }
+      if (p.out) continue;
+      if (p.deadT > 80) {
+        if (this.lives > 0) {
+          this.lives--; waiting++;
+          if (this.state === 'extract' || this.state === 'leaving') this.board(p);
+          else this.deliver(p);
+        } else p.out = true;
+      } else waiting++;
+    }
+    if (!alive && !waiting && (this.state === 'play' || this.state === 'extract' || this.state === 'zonein')) { this.state = 'failed'; this.timer = 0; this.bannerT = 0; w.sfx('draw'); }
+    if (this.state === 'play' || this.state === 'zonein') this.checkGoals();
+    if (this.state === 'leaving') {
+      // the toad base goes up in smoke behind the chopper
+      if (--this.timer % 9 === 0 && this.timer > 40) {
+        c = { x: 40 + this.rand() * (RR.W - 80) };
+        w.explode(c.x, this.groundBelow(c.x) - 6, 30 + this.rand() * 14, w.players[0]);
+      }
+      if (this.timer <= 0) this.win();
+    }
+    this.updateCamera();
+  };
+
+  P.checkGoals = function () {
+    var w = this.world, i, p, h = this.heli;
+    for (i = 0; i < this.n; i++) {
+      p = w.players[i];
+      if (p.dead || p.inHeli || p.onRope) continue;
+      if (!this.level.final && p.x + p.w >= COLS * T - 3) { this.state = 'zoneout'; this.timer = 36; w.sfx('tele', p.x); return; }
+    }
+    if (!this.level.final || this.extracting || !this.pad) return;
+    if (this.boss) {
+      if (!this.boss.dead) return;
+      if (++this.bossDownT < 100) return;
+    } else {
+      for (i = 0; i < this.n; i++) { p = w.players[i]; if (!p.dead && !p.inHeli && Math.abs(cxOf(p) - this.pad.x) < 110) break; }
+      if (i === this.n) return;
+    }
+    this.extracting = true; this.state = 'extract';
+    h.queue.length = 0;
+    // frogs still on their way down or waiting for a ride are simply kept aboard
+    for (i = 0; i < this.n; i++) { p = w.players[i]; if (p.onRope) { p.onRope = false; p.safeT = 90; } if (p.pending) this.board(p); }
+    if (h.state !== 'off') { h.state = 'in'; h.job = 'extract'; h.tx = clamp(this.pad.x, 56, RR.W - 56); h.groundY = this.groundBelow(h.tx); h.rope = 0; }
+    else this.callHeli('extract', this.pad.x);
+    this.say('CHOPPER INBOUND!', 'GET TO THE LANDING PAD AND GRAB THE LADDER', 150);
+    w.sfx('alarm', this.pad.x);
+  };
+
+  P.enterZone = function (k) {
+    var w, i, p, x, prevDead = [], prevOut = [], prevCharges = [];
+    for (i = 0; i < this.n; i++) { p = this.world.players[i]; prevDead.push(p.dead && !p.inHeli); prevOut.push(!!p.out); prevCharges.push(p.charges); }
+    this.buildZone(k);
+    w = this.world;
+    for (i = 0; i < this.n; i++) {
+      p = w.players[i];
+      p.charges = prevCharges[i];
+      if (prevOut[i] || (prevDead[i] && this.lives <= 0)) { p.out = true; p.dead = true; p.x = -40; p.y = -40; continue; }
+      if (prevDead[i]) { this.lives--; this.setHero(p, this.pickHero(this.heroOf, p.heroI)); p.charges = 3; }
+      x = this.level.entry.x + i * 14;
+      w.placePlayer(p, { x: x, y: this.groundBelow(x) });
+      p.face = 1; p.safeT = 90; p.fx.spawn = 24;
+    }
+    this.state = 'zonein'; this.timer = 40;
+    this.say('ZONE ' + (k + 1) + ' OF ' + this.mission.zones.length, this.level.final ? (this.boss ? 'THE GENERAL IS HERE' : 'FIND THE LANDING PAD') : 'KEEP MOVING RIGHT', 100);
+    this.updateCamera(true);
+  };
+
+  P.foeDown = function (e, by) {
+    var w = this.world, i, o;
+    this.stats.kills++;
+    if (e.boss) {
+      this.say('GRIMWART IS DOWN!', 'THE CHOPPER IS ON ITS WAY', 160);
+      for (i = 0; i < 6; i++) w.explode(cxOf(e) + (this.rand() - 0.5) * 60, e.y + (this.rand() - 0.5) * 30, 26, w.players[0]);
+      w.sfx('matchWin');
+      for (i = this.n; i < w.players.length; i++) { o = w.players[i]; if (!o.dead) w.kill(o, w.players[0], 'explosion'); }
+      return;
+    }
+    // nearby toads hear it and turn on the frog who did it
+    for (i = this.n; i < w.players.length; i++) {
+      o = w.players[i];
+      if (o === e || o.dead || !o.ai || o.ai.target) continue;
+      if (by && by.hero && !by.dead && by.cloakT <= 0 && !by.inHeli && !by.onRope && !by.onLadder && RR.dist(cxOf(o), cyOf(o), cxOf(e), cyOf(e)) < 200) { o.ai.target = by; o.ai.react = Math.round(this.sd.react * 1.2); o.ai.alertT = 40; }
+    }
+    if (this.rand() < 0.14) this.crates.push({ x: cxOf(e), y: e.y, vy: -2.5, taken: false, t: 0 });
+  };
+
+  P.updateStrikes = function () {
+    var w = this.world, i, s, bx, Pd = RR.PROJ.rocket, b;
+    for (i = this.strikes.length - 1; i >= 0; i--) {
+      s = this.strikes[i]; s.t++;
+      if (s.n < 6 && s.t >= 22 + s.n * 8) {
+        bx = s.x0 + s.dir * (46 + s.n * 40);
+        if (bx > 4 && bx < RR.W - 4) w.projs.push({ type: 'rocket', def: Pd, x: bx, y: -6, vx: s.dir * 0.3, vy: 3, owner: s.owner, life: 200, age: 0, bounces: 0, bounced: false, dead: false });
+        s.n++;
+      }
+      if (s.n >= 6) this.strikes.splice(i, 1);
+    }
+    for (i = this.drops.length - 1; i >= 0; i--) {
+      b = this.drops[i];
+      if (--b.t <= 0) { if (!b.owner.dead) w.projs.push({ type: 'rocket', def: Pd, x: b.x, y: -6, vx: 0, vy: 3, owner: b.owner, life: 200, age: 0, bounces: 0, bounced: false, dead: false }); this.drops.splice(i, 1); }
+    }
+    for (i = this.marks.length - 1; i >= 0; i--) if (++this.marks[i].t >= this.marks[i].life) this.marks.splice(i, 1);
+    for (i = this.bolts.length - 1; i >= 0; i--) {
+      b = this.bolts[i];
+      if (++b.t < 0) continue;
+      if (b.t === 1) {
+        var x = b.tgt ? cxOf(b.tgt) : b.x, y = b.tgt ? cyOf(b.tgt) : this.groundBelow(b.x);
+        this.fx.push({ kind: 'bolt', x: x, y: y, t: 0, life: 14, seed: Math.floor(this.rand() * 1000) });
+        w.flash = Math.max(w.flash, 3); w.shake = Math.max(w.shake, 6); w.sfx('thunder', x);
+        if (b.tgt && !b.tgt.dead) { if (b.tgt.boss) this.damageBoss(b.tgt, 4); else w.hit(b.tgt, b.owner, 'laser', b.tgt.y + 4, 0); }
+        w.burst(x, y, 10, { color: '#e8f4ff', speed: 2.6, life: 16, grav: 0.05, size: 2 });
+        this.bolts.splice(i, 1);
+      }
+    }
+  };
+
+  P.updateBits = function () {
+    var w = this.world, i, j, c, p, f;
+    for (i = 0; i < this.cages.length; i++) {
+      c = this.cages[i]; c.t++;
+      if (c.open) continue;
+      for (j = 0; j < this.n; j++) {
+        p = w.players[j];
+        if (p.dead || p.inHeli || p.onRope) continue;
+        if (Math.abs(cxOf(p) - c.x) < 12 && p.y < c.y && p.y + p.h > c.y - 20) { this.rescue(c, p); break; }
+      }
+    }
+    for (i = 0; i < this.crates.length; i++) {
+      c = this.crates[i];
+      if (c.taken) continue;
+      c.t++;
+      if (w.boxFree(c.x - 5, c.y + c.vy, 10, 10)) { c.y += c.vy; c.vy = Math.min(6, c.vy + 0.3); } else c.vy = 0;
+      for (j = 0; j < this.n; j++) {
+        p = w.players[j];
+        if (!p.dead && !p.inHeli && Math.abs(cxOf(p) - c.x) < 11 && p.y < c.y + 10 && p.y + p.h > c.y) {
+          c.taken = true; p.charges = Math.min(MAX_CHARGES, p.charges + 2);
+          w.sfx('pickup', p.x); w.rumble(p.idx, 0.25, 80); this.pop(c.x, c.y - 8, '+2 POWER', '#ffd24a'); break;
+        }
+      }
+    }
+    for (i = this.fx.length - 1; i >= 0; i--) { f = this.fx[i]; f.t++; if (f.kind === 'plane') f.x += f.dir * 6; if (f.t >= f.life) this.fx.splice(i, 1); }
+    for (i = this.pops.length - 1; i >= 0; i--) { if (++this.pops[i].t > 70) this.pops.splice(i, 1); }
+  };
+
+  P.rescue = function (c, p) {
+    var w = this.world, prog = this.prog, hi, isNew = false, H;
+    c.open = true; c.t = 0;
+    this.stats.rescued++; this.lives++;
+    if (prog.heroes < RR.HEROES.length) { hi = prog.heroes; prog.heroes++; isNew = true; this.stats.unlocked.push(hi); RR.saveStoryProgress(prog); }
+    else hi = this.pickHero(this.heroOf, p.heroI);
+    this.setHero(p, hi);
+    H = RR.HEROES[hi];
+    w.sfx('rescue', c.x); w.rumble(p.idx, 0.6, 220);
+    w.burst(c.x, c.y - 10, 18, { color: '#c8a050', speed: 2.6, life: 30, grav: 0.2, size: 2 });
+    w.burst(c.x, c.y - 10, 12, { color: RR.COLORS[c.color].body, speed: 2.2, life: 26, grav: 0.1, size: 2, kind: 4 });
+    if (isNew) this.say('NEW HERO: ' + H.name, 'Y: ' + H.powerName + ' - ' + H.desc, 170);
+    else this.say('FROG RESCUED! +1 LIFE', 'YOU ARE NOW ' + H.name + ' (Y: ' + H.powerName + ')', 130);
+  };
+
+  P.win = function () {
+    var prog = this.prog, b = prog.best[this.mission.id];
+    this.state = 'won'; this.timer = 0;
+    prog.done = Math.max(prog.done, this.mi + 1);
+    if (!b || this.stats.ticks < b) prog.best[this.mission.id] = this.stats.ticks;
+    RR.saveStoryProgress(prog);
+  };
+  P.retryCfg = function () { var c = {}, k; for (k in this.cfg) c[k] = this.cfg[k]; c.seed = 0; return c; };
+
+  // camera: follows the squad (zoomed in a little), shows the whole zone while the chopper does its thing
+  P.updateCamera = function (snap) {
+    var c = this.cam, t = this.camT || (this.camT = {}), w = this.world, on = !(RR.settings && RR.settings.camera === false), i, p, n = 0, x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, z;
+    if (on && (this.state === 'play' || this.state === 'extract' || this.state === 'zonein')) {
+      for (i = 0; i < this.n; i++) { p = w.players[i]; if (p.dead || p.inHeli) continue; n++; x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x + p.w); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y + p.h); }
+      if (this.state === 'extract' && this.heli.state !== 'off') { x0 = Math.min(x0, this.heli.x - 50); x1 = Math.max(x1, this.heli.x + 50); y0 = Math.min(y0, this.heli.y - 30); n++; }
+    }
+    if (!n) { t.x = RR.W / 2; t.y = RR.H / 2; t.z = 1; }
+    else {
+      z = Math.min(RR.W / (x1 - x0 + 300), RR.H / (y1 - y0 + 190));
+      t.z = Math.max(1, Math.min(1.45, z)); t.x = (x0 + x1) / 2; t.y = (y0 + y1) / 2 + RR.OY - 10;
+      RR.clampCam(t);
+    }
+    if (snap) { c.x = t.x; c.y = t.y; c.z = t.z; }
+    else { c.z += (t.z - c.z) * 0.05; c.x += (t.x - c.x) * 0.08; c.y += (t.y - c.y) * 0.08; }
+    RR.clampCam(c);
+  };
+
+  // start: briefing done -> the chopper flies the squad in
+  P.go = function () {
+    var i, p, w = this.world;
+    if (this.state !== 'brief') return;
+    this.state = 'drop'; this.timer = 0;
+    for (i = 0; i < this.n; i++) { p = w.players[i]; p.inHeli = true; this.heli.queue.push(p); }
+    this.callHeli('drop', this.level.entry.x);
+    this.say(this.mission.name, 'ZONE 1 OF ' + this.mission.zones.length, 120);
+  };
+  P.timeLeft = function () { return -1; };
+})(typeof window !== 'undefined' ? window : this);
+
+
 /* ---- src/art.js ---- */
 /* RIBBIT RUMBLE - original procedural pixel art: bitmap font, frogs, hats, weapons, themes */
 (function (root) {
@@ -3000,7 +3978,7 @@
   // ------------------------------------------------------------------ frog
   // o: { dir, color, skin, hat, pose:'idle|run|jump|fall|crouch|slide|dead|stun', t, croak (0..1), rot, aimUp, item, swing (0..1), fire, tongue:{dx,dy} }
   RR.drawFrog = function (ctx, cx, feetY, o) {
-    var c = RR.COLORS[o.color % RR.COLORS.length], t = o.t || 0, pose = o.pose || 'idle';
+    var c = o.pal || RR.COLORS[o.color % RR.COLORS.length], t = o.t || 0, pose = o.pose || 'idle';
     var bw = 12, bh = 9, lift = 0, legA = 0, legB = 0, top, eyeY, blink, sac, i, ang, d, ph, look = 0, sq, st;
     sac = o.croak || 0;
     var air = pose === 'jump' || pose === 'fall' || pose === 'glide', kick = pose === 'glide' ? ((Math.floor(t / 3) % 2) ? 1 : -1) : 0;
@@ -3129,7 +4107,7 @@
   }
   // frog stew in a little iron pot (cx = centre, by = bottom). o: { color, t (ticks), age (ticks since it became stew), tilt }
   RR.drawStew = function (ctx, cx, by, o) {
-    var c = RR.COLORS[o.color % RR.COLORS.length], t = o.t || 0, k, b, x, y;
+    var c = o.pal || RR.COLORS[o.color % RR.COLORS.length], t = o.t || 0, k, b, x, y;
     ctx.save(); ctx.translate(Math.round(cx), Math.round(by)); if (o.tilt) ctx.rotate(o.tilt);
     // pop in with a little bounce when the frog has just been cooked
     if (o.age < 10) { k = 0.4 + o.age * 0.075; ctx.scale(k + (o.age > 6 ? 0.1 : 0), k + (o.age > 6 ? 0.1 : 0)); }
@@ -3372,20 +4350,26 @@
   }
 
   function drawPlayer(ctx, w, p, showTag) {
-    var c = RR.COLORS[p.color % RR.COLORS.length], cx = p.x + p.w / 2, fy = p.y + p.h, it = p.held, f = p.fx || {}, pop = 0, k;
+    if (p.inHeli || (p.out && p.x < 0)) return;
+    var c = p.pal || RR.COLORS[p.color % RR.COLORS.length], cx = p.x + p.w / 2, fy = p.y + p.h, it = p.held, f = p.fx || {}, pop = 0, k, sc = p.scale || 1, alpha = 1;
     // pop in when a round starts: grow from nothing, overshoot, settle
     if (p.dead && p.stew) {
-      RR.drawStew(ctx, cx, fy, { color: p.color, t: w.tick + p.idx * 13, age: p.stewT, tilt: p.ground ? 0 : RR.clamp(p.vx * 0.06, -0.4, 0.4) });
+      RR.drawStew(ctx, cx, fy, { color: p.color, pal: p.pal, t: w.tick + p.idx * 13, age: p.stewT, tilt: p.ground ? 0 : RR.clamp(p.vx * 0.06, -0.4, 0.4) });
       if (p.stewT < 70) RR.text(ctx, 'FROG STEW!', cx, p.y - 26 - Math.min(10, p.stewT / 3), 1, '#ffd24a', 0.5, '#141a24');
       return;
     }
     if (f.spawn > 0 && !p.dead) { k = 24 - f.spawn; pop = k < 8 ? Math.max(0.05, k / 8) : 1 + Math.sin((k - 8) / 16 * Math.PI * 2) * 0.14 * (f.spawn / 16); }
-    RR.drawFrog(ctx, cx, fy, { squash: p.dead ? 0 : f.squash, stretch: p.dead ? 0 : f.stretch, flip: p.dead ? 0 : f.flip, flipDir: f.flipDir, hatY: f.hatY, pop: pop, skid: f.turn > 0 && p.ground,
+    // story: cloaked frogs shimmer, a hurt boss blinks, the general is twice the size
+    if (p.cloakT > 0) alpha = 0.22 + 0.1 * Math.sin(w.tick * 0.3);
+    if (p.hurtT > 0 && (w.tick & 2)) alpha = 0.45;
+    if (sc !== 1 || alpha !== 1) { ctx.save(); ctx.globalAlpha = alpha; if (sc !== 1) { ctx.translate(cx, fy); ctx.scale(sc, sc); ctx.translate(-cx, -fy); } }
+    RR.drawFrog(ctx, cx, fy, { pal: p.pal, squash: p.dead ? 0 : f.squash, stretch: p.dead ? 0 : f.stretch, flip: p.dead ? 0 : f.flip, flipDir: f.flipDir, hatY: f.hatY, pop: pop, skid: f.turn > 0 && p.ground,
       recoil: p.fireT > 0 ? p.fireT / 6 : 0, flash: p.fireT >= 3 ? (p.fireT - 2) / 4 : 0, dir: p.face, color: p.color, skin: p.skin, hat: p.hatOff ? 0 : p.hat, pose: pose(p), t: p.anim + p.idx * 37,
       croak: p.croakT > 0 ? Math.sin((p.croakT / 28) * Math.PI) : 0, rot: (p.dead || p.stun > 0 || p.rag || p.carriedBy) ? p.rot : 0, aimUp: p.aimUp,
       item: it ? it.def : null, swing: p.swingT / 10, fire: p.fireT > 2, throwing: p.throwT > 0, carrying: !!p.carry,
-      helmet: p.armor && p.armor.head, vest: p.armor && p.armor.body, netted: p.netted, charred: p.dead && p.cause === 'fire',
+      helmet: (p.armor && p.armor.head) || p.lookHelmet, vest: p.armor && p.armor.body, netted: p.netted, charred: p.dead && p.cause === 'fire',
       hatOff: p.hatOff, tongue: p.tongue ? { dx: p.tongue.x - cx, dy: 0 } : null });
+    if (sc !== 1 || alpha !== 1) ctx.restore();
     if (p.armorT > 8 && (p.armorT & 2)) { ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.fillRect(Math.round(p.x) - 1, Math.round(p.y) - 6, p.w + 2, p.h + 6); }
     if (it && it.fuse > 0 && (it.fuse % 10) < 5) { ctx.fillStyle = '#ff3030'; ctx.fillRect(Math.round(cx + p.face * 6) - 1, Math.round(p.y - 2), 3, 3); }
     if (it && it.charge > 0) { RR.disc(ctx, cx + p.face * 14, p.y + 6, 2 + (22 - it.charge) / 5, '#ff7ad0'); }
@@ -3525,6 +4509,7 @@
         ctx.fillStyle = '#141a24'; ctx.fillRect(x - 1, y, m.w + 2, 7); ctx.fillStyle = '#e8ecf5'; ctx.fillRect(x, y + 1, m.w, 2); ctx.fillStyle = '#8088a0'; ctx.fillRect(x, y + 3, m.w, 3);
         ctx.fillStyle = '#ffd24a'; for (k = 2; k < m.w - 2; k += 8) ctx.fillRect(x + k, y + 4, 4, 1);
       }
+      if (match.story && RR.storyBack) RR.storyBack(ctx, match);
       for (i = 0; i < w.decals.length; i++) { tt = w.decals[i]; ctx.save(); ctx.translate(Math.round(tt.x), Math.round(tt.y)); ctx.rotate(tt.ang); ctx.fillStyle = '#e8d9a8'; ctx.fillRect(-7, 0, 8, 1); ctx.fillStyle = '#b04040'; ctx.fillRect(-8, -1, 2, 3); ctx.restore(); }
       // items
       for (i = 0; i < w.items.length; i++) {
@@ -3582,6 +4567,7 @@
         else if (p.kind === 2) { ctx.fillStyle = p.color; ctx.fillRect(Math.round(p.x) - 4, Math.round(p.y) - 1, 8, 2); ctx.fillRect(Math.round(p.x) - 1, Math.round(p.y) - 4, 2, 8); ctx.fillStyle = '#ffffff'; ctx.fillRect(Math.round(p.x) - 2, Math.round(p.y) - 2, 4, 4); }
         else { ctx.fillStyle = p.color; ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size); }
       }
+      if (match.story && RR.storyFront) RR.storyFront(ctx, match);
       // sudden death flood
       if (w.sdActive) {
         y = Math.round(w.sdY); ctx.globalAlpha = 0.82; ctx.fillStyle = liq[1]; ctx.fillRect(-8, y + 3, RR.W + 16, RR.H);
@@ -3596,6 +4582,7 @@
     },
 
     hud: function (ctx, match) {
+      if (match.story) { RR.storyHud(ctx, match); return; }
       var w = match.world, n = match.n, i, p, c, x, k, bw = 148, gap = (RR.W - n * bw) / (n + 1), tl, it, txt, pts = match.cfg.points, big, col;
       for (i = 0; i < n; i++) {
         p = w.players[i]; c = RR.COLORS[p.color % RR.COLORS.length]; x = Math.round(gap + i * (bw + gap));
@@ -3664,6 +4651,235 @@
       }
       ctx.globalAlpha = 1;
     }
+  };
+})(typeof window !== 'undefined' ? window : this);
+
+
+/* ---- src/story-art.js ---- */
+/* RIBBIT RUMBLE - story mode drawing: the rescue chopper, rope and ladder, cages, power crates, the landing pad,
+ * superpower effects, toad alerts and the story HUD. Original procedural pixel art. */
+(function (root) {
+  'use strict';
+  var RR = root.RR, T = RR.TILE, COLS = RR.COLS, ROWS = RR.ROWS, OL = '#141a24';
+
+  function rr(ctx, list) { var i, r; for (i = 0; i < list.length; i++) { r = list[i]; ctx.fillStyle = r[4]; ctx.fillRect(r[0], r[1], r[2], r[3]); } }
+
+  // ------------------------------------------------------------------ the LILY-1 rescue chopper (centre of the cabin at x, y)
+  var HB = '#4f7a3a', HD = '#33522a', HL = '#77a858', HG = '#8fe0ff', HGL = '#e0fbff', HY = '#ffd24a', HM = '#8d93a6', HMD = '#4a4f63', FROG = '#5fd23c';
+  var HELI = [
+    // tail boom and fin
+    [-60, -6, 40, 8, OL], [-59, -5, 38, 6, HB], [-59, -1, 38, 2, HD], [-50, -5, 3, 6, HY], [-42, -5, 3, 6, HY],
+    [-65, -19, 10, 17, OL], [-64, -18, 8, 15, HB], [-64, -18, 2, 15, HL],
+    // cabin
+    [-22, -12, 44, 24, OL], [-24, -10, 48, 20, OL], [-21, -11, 42, 22, HB], [-23, -9, 46, 18, HB], [-21, -11, 42, 3, HL], [-23, 6, 46, 3, HD], [-21, 9, 42, 2, HD],
+    // nose and cockpit glass
+    [18, -10, 14, 18, OL], [30, -7, 5, 13, OL], [19, -9, 12, 12, HG], [30, -6, 4, 9, HG], [19, 3, 14, 4, HB], [19, 6, 13, 1, HD],
+    // the pilot (a frog in a headset)
+    [22, -5, 7, 6, FROG], [22, -7, 3, 3, '#ffffff'], [26, -7, 3, 3, '#ffffff'], [23, -6, 1, 1, OL], [27, -6, 1, 1, OL], [21, -7, 1, 5, HMD], [21, -8, 9, 1, HMD],
+    [21, -8, 0, 0, OL], [24, -1, 3, 1, '#2a7a2c'],
+    [20, -8, 5, 2, HGL], [20, -6, 2, 3, HGL],
+    // open side door with the door gunner
+    [-13, -8, 17, 15, '#16201a'], [-9, -4, 8, 7, FROG], [-9, -6, 3, 3, '#ffffff'], [-5, -6, 3, 3, '#ffffff'], [-8, -5, 1, 1, OL], [-4, -5, 1, 1, OL], [-10, -7, 10, 2, '#3a5a2a'],
+    // lily-pad emblem
+    [-21, -4, 6, 6, OL], [-20, -3, 4, 4, '#2c9a4a'], [-18, -3, 2, 2, HB],
+    // rotor mast, exhaust
+    [-4, -16, 8, 5, OL], [-3, -15, 6, 4, HM], [-10, -14, 6, 2, '#2a2f3a'],
+    // skids
+    [-13, 11, 3, 6, OL], [10, 11, 3, 6, OL], [-12, 11, 1, 6, HM], [11, 11, 1, 6, HM], [-23, 16, 48, 3, OL], [-22, 17, 46, 1, HM], [24, 13, 3, 4, OL]
+  ];
+  RR.drawHeli = function (ctx, x, y, o) {
+    var t = o.t || 0, k, a, span, i;
+    ctx.save(); ctx.translate(Math.round(x), Math.round(y)); if (o.tilt) ctx.rotate(o.tilt); if (o.dir < 0) ctx.scale(-1, 1);
+    if (o.scale) ctx.scale(o.scale, o.scale);
+    // tail rotor (a spinning blade over a blur disc)
+    ctx.globalAlpha = 0.25; RR.disc(ctx, -60, -9, 8, '#d8e0f0'); ctx.globalAlpha = 1;
+    a = t * 0.9;
+    for (i = -7; i <= 7; i++) { ctx.fillStyle = HMD; ctx.fillRect(Math.round(-60 + Math.cos(a) * i), Math.round(-9 + Math.sin(a) * i), 2, 2); }
+    rr(ctx, HELI);
+    if (o.gun) { ctx.fillStyle = OL; ctx.fillRect(-1, 0, 13, 4); ctx.fillStyle = HM; ctx.fillRect(0, 1, 12, 2); if (o.flash) { ctx.fillStyle = '#fff6c9'; ctx.fillRect(12, -1, 4, 6); ctx.fillStyle = HY; ctx.fillRect(15, 0, 3, 4); } }
+    // blinking lights
+    if ((t % 40) < 6) { ctx.fillStyle = '#ff4a4a'; ctx.fillRect(-64, -21, 3, 3); }
+    if ((t % 40) >= 20 && (t % 40) < 26) { ctx.fillStyle = '#7dff4a'; ctx.fillRect(33, 4, 2, 2); }
+    // main rotor: two blades seen edge-on, plus a faint blur of the whole disc
+    ctx.globalAlpha = 0.22; ctx.fillStyle = '#e8ecf5'; ctx.fillRect(-60, -20, 120, 2); ctx.globalAlpha = 1;
+    for (k = 0; k < 2; k++) {
+      span = Math.round(58 * Math.abs(Math.cos(t * 0.55 + k * Math.PI / 2)));
+      ctx.fillStyle = OL; ctx.fillRect(-span, -20, span * 2, 3); ctx.fillStyle = HMD; ctx.fillRect(-span + 1, -19, Math.max(0, span * 2 - 2), 1);
+    }
+    ctx.fillStyle = OL; ctx.fillRect(-4, -21, 8, 3); ctx.fillStyle = HM; ctx.fillRect(-3, -20, 6, 1);
+    ctx.restore();
+  };
+
+  // dragonfly bomber for CAPTAIN CROAK's strike
+  function drawBomber(ctx, x, y, dir, t) {
+    var f = Math.round(Math.sin(t * 0.9) * 3), i;
+    ctx.save(); ctx.translate(Math.round(x), Math.round(y)); if (dir < 0) ctx.scale(-1, 1);
+    ctx.globalAlpha = 0.55; ctx.fillStyle = '#c8f0ff';
+    ctx.fillRect(-10, -9 + f, 18, 3); ctx.fillRect(-14, -6 + f, 14, 2); ctx.fillRect(-10, 5 - f, 18, 3); ctx.fillRect(-14, 4 - f, 14, 2);
+    ctx.globalAlpha = 1;
+    for (i = 0; i < 7; i++) { ctx.fillStyle = OL; ctx.fillRect(-36 + i * 4, -2, 5, 4); ctx.fillStyle = i % 2 ? '#3fb4ff' : '#1c5fa8'; ctx.fillRect(-35 + i * 4, -1, 4, 2); }
+    ctx.fillStyle = OL; ctx.fillRect(-8, -4, 18, 9); ctx.fillStyle = '#2a7ad0'; ctx.fillRect(-7, -3, 16, 7); ctx.fillStyle = '#6ac8ff'; ctx.fillRect(-7, -3, 16, 2);
+    RR.disc(ctx, 13, 0, 5, OL); RR.disc(ctx, 13, 0, 4, '#3fb4ff'); RR.disc(ctx, 15, -2, 2, '#ffd24a'); RR.disc(ctx, 15, 2, 2, '#ffd24a');
+    ctx.fillStyle = FROG; ctx.fillRect(-2, -8, 6, 4); ctx.fillStyle = '#ffffff'; ctx.fillRect(-1, -10, 2, 2); ctx.fillRect(2, -10, 2, 2);
+    ctx.restore();
+  }
+
+  function drawCage(ctx, c, tick) {
+    var x = Math.round(c.x), y = Math.round(c.y), k, bob = (Math.floor((tick + c.x) / 12) % 2), help = ((tick + c.x * 3) % 150) < 60;
+    if (c.open) return;
+    RR.drawFrog(ctx, x, y - 3, { dir: Math.sin(tick * 0.02 + c.x) > 0 ? 1 : -1, color: c.color, skin: 0, hat: 0, pose: bob ? 'idle' : 'jump', t: tick, croak: help ? Math.abs(Math.sin(tick * 0.2)) * 0.6 : 0 });
+    ctx.fillStyle = OL; ctx.fillRect(x - 11, y - 4, 22, 4); ctx.fillRect(x - 11, y - 24, 22, 4);
+    ctx.fillStyle = '#c8a050'; ctx.fillRect(x - 10, y - 3, 20, 2); ctx.fillRect(x - 10, y - 23, 20, 2);
+    for (k = -9; k <= 7; k += 4) { ctx.fillStyle = OL; ctx.fillRect(x + k - 1, y - 21, 3, 18); ctx.fillStyle = '#c8a050'; ctx.fillRect(x + k, y - 21, 1, 18); ctx.fillStyle = '#7a5a2a'; ctx.fillRect(x + k, y - 15, 1, 1); ctx.fillRect(x + k, y - 9, 1, 1); }
+    ctx.fillStyle = OL; ctx.fillRect(x - 3, y - 13, 6, 6); ctx.fillStyle = '#ffd24a'; ctx.fillRect(x - 2, y - 12, 4, 4); ctx.fillStyle = OL; ctx.fillRect(x - 1, y - 11, 2, 2);
+    if (help) RR.text(ctx, 'HELP!', x, y - 36 - bob, 1, '#ffffff', 0.5, OL);
+  }
+  function drawCrate(ctx, c, tick) {
+    var x = Math.round(c.x) - 5, y = Math.round(c.y) + Math.round(Math.sin(tick * 0.08 + c.x) * 1);
+    ctx.fillStyle = OL; ctx.fillRect(x - 1, y - 1, 12, 12); ctx.fillStyle = '#3a4258'; ctx.fillRect(x, y, 10, 10); ctx.fillStyle = '#5a6478'; ctx.fillRect(x, y, 10, 2);
+    ctx.fillStyle = '#ffd24a'; ctx.fillRect(x + 5, y + 1, 2, 3); ctx.fillRect(x + 3, y + 4, 4, 2); ctx.fillRect(x + 3, y + 6, 2, 3);
+    if (((tick + c.x) % 50) < 8) { ctx.fillStyle = '#ffffff'; ctx.fillRect(x + 8, y - 3, 1, 3); ctx.fillRect(x + 7, y - 2, 3, 1); }
+  }
+  function drawPad(ctx, s, tick) {
+    var x = Math.round(s.pad.x), y = Math.round(s.pad.y), k, f;
+    ctx.fillStyle = OL; ctx.fillRect(x - 18, y - 4, 36, 4); ctx.fillStyle = '#5a6478'; ctx.fillRect(x - 17, y - 3, 34, 2);
+    for (k = -15; k < 15; k += 6) { ctx.fillStyle = '#ffd24a'; ctx.fillRect(x + k, y - 3, 3, 2); }
+    ctx.fillStyle = OL; ctx.fillRect(x + 19, y - 28, 3, 28); ctx.fillStyle = '#c8ccd8'; ctx.fillRect(x + 20, y - 28, 1, 28);
+    f = Math.round(Math.sin(tick * 0.15) * 2);
+    ctx.fillStyle = '#ff8a3c'; ctx.fillRect(x + 22, y - 28, 8, 3); ctx.fillStyle = '#ffffff'; ctx.fillRect(x + 25, y - 28 + (f > 0 ? 1 : 0), 3, 3); ctx.fillStyle = '#ff8a3c'; ctx.fillRect(x + 28, y - 27 + f, 5, 2);
+    if (s.state === 'extract' || s.state === 'leaving') for (k = 0; k < 7; k++) {   // red smoke flare
+      f = ((tick * 0.6 + k * 11) % 70) / 70;
+      ctx.globalAlpha = (1 - f) * 0.6; RR.disc(ctx, x - 8 + Math.sin(tick * 0.05 + k) * 4 + f * 10, y - 4 - f * 70, 2 + f * 6, k % 2 ? '#ff4a4a' : '#ff8a8a'); ctx.globalAlpha = 1;
+    }
+    else if (!s.extracting && s.level.final && !s.boss) { RR.text(ctx, 'LANDING PAD', x, y - 46 - ((tick >> 4) & 1), 1, '#ffd24a', 0.5, OL); }
+  }
+  function exitY(w) {
+    var r, t, b;
+    for (r = ROWS - 2; r >= 0; r--) { t = w.tile(COLS - 1, r); b = w.tile(COLS - 1, r + 1); if (!RR.isSolidTile(t) && (RR.isSolidTile(b) || RR.isOneWayTile(b))) return (r + 1) * T; }
+    return 17 * T;
+  }
+
+  // drawn under the frogs: rope / ladder, cages, crates, the pad, exit arrows, sniper sights
+  RR.storyBack = function (ctx, s) {
+    var w = s.world, h = s.heli, i, k, y, top, e, a, x1, t;
+    if (s.pad) drawPad(ctx, s, w.tick);
+    for (i = 0; i < s.cages.length; i++) drawCage(ctx, s.cages[i], w.tick);
+    for (i = 0; i < s.crates.length; i++) if (!s.crates[i].taken) drawCrate(ctx, s.crates[i], w.tick);
+    if (!s.level.final && (s.state === 'play' || s.state === 'zonein')) {
+      y = exitY(w) - 12; k = (w.tick >> 3) % 3;
+      for (i = 0; i < 3; i++) { ctx.globalAlpha = i === k ? 1 : 0.35; RR.text(ctx, '>', RR.W - 22 + i * 6, y, 2, '#ffd24a', 0, OL); }
+      ctx.globalAlpha = 1; RR.text(ctx, 'GO!', RR.W - 6, y - 12, 1, '#ffffff', 1, OL);
+    }
+    if (h.state !== 'off' && h.rope > 0) {
+      top = Math.round(h.y + 12); x1 = Math.round(h.x);
+      if (h.job === 'extract') {
+        for (k = 0; k < h.rope; k += 1) { y = top + k; a = Math.round(Math.sin(w.tick * 0.06 + k * 0.05) * k / 60); ctx.fillStyle = OL; ctx.fillRect(x1 - 6 + a, y, 3, 1); ctx.fillRect(x1 + 4 + a, y, 3, 1); ctx.fillStyle = '#c8a060'; ctx.fillRect(x1 - 5 + a, y, 1, 1); ctx.fillRect(x1 + 5 + a, y, 1, 1); if (k % 6 === 3) { ctx.fillStyle = OL; ctx.fillRect(x1 - 5 + a, y - 1, 11, 3); ctx.fillStyle = '#e0b870'; ctx.fillRect(x1 - 4 + a, y, 9, 1); } }
+        if (h.rope >= h.len && (w.tick & 16)) RR.text(ctx, 'GRAB THE LADDER!', x1, top + h.rope + 8, 1, '#7dff4a', 0.5, OL);
+      } else {
+        ctx.fillStyle = OL; ctx.fillRect(x1 - 1, top, 3, h.rope); ctx.fillStyle = '#d8b070'; ctx.fillRect(x1, top, 1, h.rope);
+        ctx.fillStyle = OL; ctx.fillRect(x1 - 2, top + h.rope - 2, 5, 4); ctx.fillStyle = HM; ctx.fillRect(x1 - 1, top + h.rope - 1, 3, 2);
+      }
+    }
+    for (i = 0; i < s.marks.length; i++) {      // the general's crosshairs: get off the marked spot
+      e = s.marks[i]; y = s.groundBelow(e.x) - 3; x1 = Math.round(e.x); a = (w.tick & 4) ? '#ff3030' : '#ffd24a'; k = 9 - Math.round(Math.min(1, e.t / 20) * 4);
+      ctx.fillStyle = OL; ctx.fillRect(x1 - k - 1, y - 1, k * 2 + 3, 3); ctx.fillStyle = a; ctx.fillRect(x1 - k, y, k * 2 + 1, 1); ctx.fillRect(x1, y - k, 1, k * 2 + 1);
+      ctx.globalAlpha = 0.25; ctx.fillStyle = '#ff3030'; ctx.fillRect(x1 - 14, y - 40, 29, 40); ctx.globalAlpha = 1;
+    }
+    for (i = s.n; i < w.players.length; i++) {   // sniper laser sight warns you before the shot
+      e = w.players[i];
+      if (e.dead || e.toad !== 's' || !e.ai || !e.ai.target || e.ai.aim <= 0) continue;
+      t = e.ai.target; a = Math.min(1, e.ai.aim / 46);
+      ctx.globalAlpha = 0.25 + a * 0.6; ctx.fillStyle = '#ff3030';
+      y = Math.round(e.y + 6); x1 = Math.round(t.x + t.w / 2);
+      ctx.fillRect(Math.min(e.x + e.w / 2, x1), y, Math.abs(x1 - (e.x + e.w / 2)), 1);
+      if (a > 0.8 && (w.tick & 2)) { ctx.fillRect(x1 - 2, y - 2, 5, 5); }
+      ctx.globalAlpha = 1;
+    }
+  };
+
+  // drawn over the frogs: the chopper, power effects, shields, toad alerts, pop-up words
+  RR.storyFront = function (ctx, s) {
+    var w = s.world, h = s.heli, i, f, a, p, e, k, x, y, rnd, pts;
+    for (i = 0; i < s.fx.length; i++) {
+      f = s.fx[i]; a = 1 - f.t / f.life;
+      if (f.kind === 'ghost') { ctx.globalAlpha = a * 0.45; RR.drawFrog(ctx, f.x, f.y, { dir: f.face, color: f.color, skin: f.skin, hat: f.hat, pose: 'run', t: f.t }); ctx.globalAlpha = 1; }
+      else if (f.kind === 'ring') {
+        ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = f.col; ctx.lineWidth = 2; ctx.translate(f.x, f.y); if (f.flat) ctx.scale(1, 0.22);
+        ctx.beginPath(); ctx.arc(0, 0, Math.max(1, f.r * (1 - a * a)), 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+      } else if (f.kind === 'bolt') {
+        rnd = RR.makeRng(f.seed + 1); pts = []; y = -10; x = f.x + (rnd() - 0.5) * 20;
+        while (y < f.y) { pts.push(x, y); y += 12; x += (rnd() - 0.5) * 14; } pts.push(f.x, f.y);
+        ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = '#9fe8ff'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(pts[0], pts[1]); for (k = 2; k < pts.length; k += 2) ctx.lineTo(pts[k], pts[k + 1]); ctx.stroke();
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5; ctx.stroke(); ctx.restore();
+      } else if (f.kind === 'plane') drawBomber(ctx, f.x, f.y, f.dir, f.t);
+    }
+    for (i = 0; i < s.n; i++) {
+      p = w.players[i];
+      if (p.dead || p.inHeli) continue;
+      if (p.shieldT > 0 && (p.shieldT > 60 || (w.tick & 4))) {
+        ctx.save(); ctx.globalAlpha = 0.18; RR.disc(ctx, p.x + p.w / 2, p.y + p.h / 2 - 1, 14, '#9fe8ff'); ctx.globalAlpha = 0.8;
+        ctx.strokeStyle = '#c8f4ff'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(p.x + p.w / 2, p.y + p.h / 2 - 1, 14 + Math.sin(w.tick * 0.2) * 0.8, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+      }
+      if (p.safeT > 0 && (w.tick & 4) && !(p.shieldT > 0)) { ctx.globalAlpha = 0.35; ctx.fillStyle = '#ffffff'; ctx.fillRect(Math.round(p.x) - 1, Math.round(p.y) - 1, p.w + 2, p.h + 2); ctx.globalAlpha = 1; }
+      if (s.n > 1 && !p.onRope) RR.text(ctx, 'P' + (i + 1), p.x + p.w / 2, p.y - 18, 1, RR.COLORS[p.color].light, 0.5, OL);
+    }
+    for (i = s.n; i < w.players.length; i++) {
+      e = w.players[i];
+      if (e.dead || !e.ai) continue;
+      y = e.y - (e.scale ? 34 : 18);
+      if (e.ai.alertT > 0) RR.text(ctx, '!', e.x + e.w / 2, y - (e.ai.alertT > 32 ? 40 - e.ai.alertT : 0), 2, (w.tick & 4) ? '#ff4040' : '#ffd24a', 0.5, OL);
+      else if (e.ai.huhT > 0) RR.text(ctx, '?', e.x + e.w / 2, y, 2, '#ffffff', 0.5, OL);
+    }
+    if (h.state !== 'off') RR.drawHeli(ctx, h.x, h.y, { t: w.tick, tilt: h.tilt, dir: 1, gun: h.state === 'hover', flash: h.flash > 0 });
+    for (i = 0; i < s.pops.length; i++) { f = s.pops[i]; ctx.globalAlpha = Math.min(1, (70 - f.t) / 20); RR.text(ctx, f.txt, f.x, f.y - f.t * 0.4, 1, f.col, 0.5, OL); ctx.globalAlpha = 1; }
+  };
+
+  // ------------------------------------------------------------------ HUD
+  RR.storyHud = function (ctx, s) {
+    var w = s.world, n = s.n, i, p, H, c, x, k, bw = 150, gap = (RR.W - n * bw) / (n + 1), txt, b, a;
+    for (i = 0; i < n; i++) {
+      p = w.players[i]; H = RR.HEROES[p.heroI]; c = RR.COLORS[p.color % RR.COLORS.length]; x = Math.round(gap + i * (bw + gap));
+      ctx.fillStyle = 'rgba(10,14,22,0.8)'; ctx.fillRect(x, 3, bw, 25); ctx.fillStyle = c.body; ctx.fillRect(x, 3, 3, 25); ctx.fillRect(x, 27, bw, 1);
+      ctx.globalAlpha = p.dead && !p.inHeli ? 0.35 : 1;
+      RR.drawFrog(ctx, x + 14, 24, { dir: 1, color: p.color, skin: p.skin, hat: p.hat, pose: 'idle', t: w.tick });
+      ctx.globalAlpha = 1;
+      RR.text(ctx, H.name, x + 26, 5, 1, c.light, 0);
+      if (n > 1) RR.text(ctx, 'P' + (i + 1), x + bw - 4, 5, 1, '#8fa0b8', 1);
+      if (p.out) RR.text(ctx, 'OUT OF LIVES', x + 26, 13, 1, '#ff6070', 0);
+      else if (p.pending || (p.dead && !p.inHeli)) RR.text(ctx, 'CHOPPER INCOMING', x + 26, 13, 1, (w.tick & 16) ? '#ffd24a' : '#ffffff', 0);
+      else {
+        RR.text(ctx, 'Y: ' + H.powerName, x + 26, 13, 1, p.powerT > 0 ? '#ffffff' : '#9fe8ff', 0);
+        for (k = 0; k < 5; k++) { ctx.fillStyle = k < p.charges ? '#ffd24a' : '#3a4258'; ctx.fillRect(x + 26 + k * 7, 21, 5, 4); if (k < p.charges) { ctx.fillStyle = '#fff6c9'; ctx.fillRect(x + 26 + k * 7, 21, 5, 1); } }
+      }
+    }
+    // lives, mission, score
+    ctx.fillStyle = 'rgba(10,14,22,0.8)'; ctx.fillRect(4, RR.H - 22, 166, 18);
+    RR.drawFrog(ctx, 14, RR.H - 6, { dir: 1, color: 0, skin: 0, hat: 13, pose: 'idle', t: 0 });
+    RR.text(ctx, 'X ' + s.lives, 24, RR.H - 17, 2, s.lives > 0 ? '#ffffff' : '#ff6070', 0);
+    RR.text(ctx, 'TOADS ' + s.stats.kills + '  FREED ' + s.stats.rescued, 72, RR.H - 15, 1, '#c8d4e8', 0);
+    txt = s.mission.name + '  ' + (s.zone + 1) + '/' + s.mission.zones.length;
+    ctx.fillStyle = 'rgba(10,14,22,0.8)'; k = RR.textWidth(txt, 1) + 10; ctx.fillRect(RR.W - 4 - k, RR.H - 15, k, 11);
+    RR.text(ctx, txt, RR.W - 9, RR.H - 12, 1, '#ffd24a', 1);
+    // the general's health
+    b = s.boss;
+    if (b && !b.dead && b.ai && b.ai.target) {
+      ctx.fillStyle = 'rgba(10,14,22,0.85)'; ctx.fillRect(RR.W / 2 - 122, 34, 244, 20);
+      RR.text(ctx, 'GENERAL GRIMWART', RR.W / 2, 36, 1, '#d0b8f0', 0.5);
+      ctx.fillStyle = '#3a2650'; ctx.fillRect(RR.W / 2 - 116, 45, 232, 6);
+      ctx.fillStyle = b.hurtT > 0 ? '#ffffff' : '#ff4f7b'; ctx.fillRect(RR.W / 2 - 116, 45, Math.round(232 * b.hp / b.maxHp), 6);
+    }
+    // banner
+    if (s.bannerT > 0 && s.state !== 'won' && s.state !== 'failed' && s.state !== 'brief') {
+      a = Math.min(1, s.bannerT / 20); ctx.globalAlpha = a;
+      k = Math.max(RR.textWidth(s.banner, 4), RR.textWidth(s.sub, 1)) + 30;
+      ctx.fillStyle = 'rgba(10,14,22,0.6)'; ctx.fillRect(RR.W / 2 - k / 2, 92, k, s.sub ? 48 : 36);
+      RR.text(ctx, s.banner, RR.W / 2, 98, 4, (s.bannerT & 8) ? '#ffd24a' : '#ffffff', 0.5, OL);
+      if (s.sub) RR.text(ctx, s.sub, RR.W / 2, 128, 1, '#c8d4e8', 0.5, OL);
+      ctx.globalAlpha = 1;
+    }
+    // zone change fade
+    if (s.state === 'zoneout') { ctx.fillStyle = 'rgba(0,0,0,' + Math.min(1, (36 - s.timer) / 30) + ')'; ctx.fillRect(0, 0, RR.W, RR.H); }
+    else if (s.state === 'zonein' && s.timer > 20) { ctx.fillStyle = 'rgba(0,0,0,' + ((s.timer - 20) / 20) + ')'; ctx.fillRect(0, 0, RR.W, RR.H); }
   };
 })(typeof window !== 'undefined' ? window : this);
 
@@ -3761,6 +4977,17 @@
       noise(0.12, 0.08, 1400 * p, 'bandpass'); noise(0.1, 0.08, 1900 * p, 'bandpass', 0.17);
     },
     // soup's ready: three bubbly blubs and a little bell
+    // story mode: chopper rotor thump (p = loudness), superpowers, rescue, toad alert
+    rotor: function (p) { p = p || 1; noise(0.08, 0.13 * p, 260, 'lowpass', 0, null, 90); tone('sine', 74, 46, 0.07, 0.16 * p); },
+    rope: function () { noise(0.18, 0.12, 2400, 'bandpass', 0, null, 900); },
+    strike: function () { noise(0.9, 0.22, 600, 'bandpass', 0, null, 2600); tone('sawtooth', 120, 260, 0.8, 0.06); },
+    dash: function () { noise(0.22, 0.2, 1200, 'bandpass', 0, null, 5000); tone('square', 300, 1200, 0.16, 0.1); },
+    vanish: function () { [1600, 1200, 900, 600].forEach(function (f, i) { tone('sine', f, f * 0.8, 0.08, 0.12, i * 0.05); }); },
+    shield: function () { tone('sine', 400, 1200, 0.3, 0.16); tone('triangle', 800, 1600, 0.4, 0.08, 0.1); },
+    thunder: function () { noise(0.12, 0.5, 6000, 'highpass'); noise(0.9, 0.45, 300, 'lowpass', 0.04, null, 60); },
+    quake: function () { tone('sine', 80, 30, 0.7, 0.55); noise(0.6, 0.4, 400, 'lowpass', 0, null, 60); },
+    rescue: function () { [523, 659, 784, 1047, 1319].forEach(function (f, i) { tone('square', f, f, 0.1, 0.13, i * 0.07); tone('triangle', f / 2, f / 2, 0.1, 0.16, i * 0.07); }); },
+    alert: function () { tone('square', 880, 880, 0.05, 0.1); tone('square', 1320, 1320, 0.07, 0.1, 0.06); },
     stew: function () { var i; for (i = 0; i < 3; i++) tone('sine', 200 + i * 70, 520 + i * 110, 0.08, 0.3, i * 0.09); noise(0.05, 0.08, 900, 'bandpass', 0.05); tone('triangle', 1320, 1320, 0.32, 0.14, 0.32); tone('triangle', 1980, 1980, 0.22, 0.06, 0.32); },
     pickup: function () { tone('triangle', 520, 880, 0.08, 0.22); tone('triangle', 880, 1320, 0.07, 0.16, 0.06); },
     throw: function () { noise(0.1, 0.16, 1800, 'bandpass', 0, null, 4000); },
@@ -3819,6 +5046,13 @@
       bass: [0, _, _, 0, _, _, 0, _, 0, _, _, 0, _, 12, 0, _, 0, _, _, 0, _, _, 0, _, 0, _, _, 0, _, 12, 10, _,
              -4, _, _, -4, _, _, -4, _, -4, _, _, -4, _, 8, -4, _, -2, _, _, -2, _, _, -2, _, -2, _, 10, _, -2, 3, 5, 7],
       drums: 'k-h-s-hkk-h-s-h-k-h-s-hkk-hks-hhk-h-s-hkk-h-s-h-k-hks-hkk-hksshs' },
+    // story mode march (original): snare rolls under a minor-key bugle line
+    story: { bpm: 132, root: 110,
+      lead: [0, _, 0, 3, 5, _, 7, _, 5, _, 3, _, 0, _, _, _, 0, _, 0, 3, 5, _, 8, _, 7, _, 5, _, 3, _, _, _,
+             5, _, 5, 8, 10, _, 12, _, 10, _, 8, _, 7, _, 5, _, 3, _, 5, _, 7, _, 3, _, 0, _, -2, _, 0, _, _, _],
+      bass: [0, _, _, _, 0, _, _, _, -4, _, _, _, -4, _, _, _, 0, _, _, _, 0, _, _, _, -2, _, _, _, -2, _, _, _,
+             5, _, _, _, 5, _, _, _, 3, _, _, _, 3, _, _, _, -4, _, _, _, -2, _, _, _, 0, _, _, _, 0, _, 0, _],
+      drums: 'k-sss-s-k-sss-shk-sss-s-k-sssssk-sss-s-k-sss-shk-s-s-sskssssssss' },
     menu: { bpm: 104, root: 98,
       lead: [0, _, _, 7, _, _, 12, _, _, 7, _, _, 16, _, 12, _, 5, _, _, 12, _, _, 17, _, _, 12, _, _, 21, _, 17, _,
              3, _, _, 10, _, _, 15, _, _, 10, _, _, 19, _, 15, _, 2, _, _, 9, _, _, 14, _, 17, _, 14, _, 9, _, 5, _],
@@ -3996,7 +5230,7 @@
     },
     draw: function (ctx) {
       var f = SCREENS[ui.screen];
-      if (ui.screen !== 'game') RR.render.menuBg(ctx, ui.t);
+      if (ui.screen !== 'game' && ui.screen !== 'storygame') RR.render.menuBg(ctx, ui.t);
       if (f && f.draw) f.draw(ctx, ui.st);
     }
   };
@@ -4013,6 +5247,7 @@
   function bigFrog(ctx, x, y, s, o) { ctx.save(); ctx.translate(x, y); ctx.scale(s, s); RR.drawFrog(ctx, 0, 0, o); ctx.restore(); }
 
   var MAIN = [
+    { label: 'STORY MODE', act: function () { ui.go(RR.storyProgress().seenIntro ? 'storymap' : 'storyintro'); } },
     { label: 'PLAY', act: function () { ui.go('lobby'); } },
     { label: 'QUICK MATCH', act: function () { ui.go('botlevel'); } },
     { label: 'ARCADE', act: function () { ui.go('arcade'); } },
@@ -4126,7 +5361,7 @@
         var s = RR.loadStats(), cr = st.croak > 0 ? Math.sin((28 - st.croak) / 28 * Math.PI) : 0;
         logo(ctx, 14);
         panel(ctx, W / 2 - 110, 126, 220, 212);
-        listDraw(ctx, st, MAIN, W / 2 - 96, 134, 19, 2, 192);
+        listDraw(ctx, st, MAIN, W / 2 - 96, 133, 17.5, 2, 192);
         bigFrog(ctx, 96, 306, 5, { dir: 1, color: 0, skin: 0, hat: 1, pose: 'idle', t: ui.t, item: RR.WEAPONS.revolver, croak: st.who ? 0 : cr });
         bigFrog(ctx, 544, 306, 5, { dir: -1, color: 4, skin: 3, hat: 5, pose: 'idle', t: ui.t + 50, item: RR.WEAPONS.banana, croak: st.who ? cr : 0 });
         hint(ctx, 'D-PAD / STICK: MOVE    A: SELECT    B: QUACK!        MATCHES PLAYED ' + s.matches + '   TOTAL KOS ' + s.kos);
@@ -4657,6 +5892,251 @@
 })(typeof window !== 'undefined' ? window : this);
 
 
+/* ---- src/ui-story.js ---- */
+/* RIBBIT RUMBLE - story mode screens: intro, campaign map (the chopper flies between missions), squad roster, the mission itself, ending */
+(function (root) {
+  'use strict';
+  var RR = root.RR, ui = RR.ui, I = RR.input, K = ui.kit, S = ui.screens, W = RR.W, H = RR.H;
+  var INK = K.INK, GOLD = K.GOLD, WHITE = K.WHITE, DIM = K.DIM, GREEN = K.GREEN, sfx = K.sfx;
+  var NODES = [[96, 250], [208, 186], [330, 232], [444, 164], [560, 112]];
+  var ISLE = { jungle: ['#2c7a3a', '#4aa84a'], factory: ['#5a6070', '#8a92a6'], ice: ['#a8c8e0', '#e8f4ff'], sewer: ['#4a6a3a', '#7a9a4a'], volcano: ['#6a3020', '#c8502a'] };
+
+  function devLabel(id) { var d = I.dev(id); return d ? (d.label || id).toUpperCase() : id; }
+  function saveRules() { RR.storage.set('ribbit-rumble-rules-v1', ui.rules); ui.lobby.botDiff = ui.rules.diff; }
+
+  ui.storyStart = function (mi, squad) {
+    var c = { players: squad.map(function (d, i) { return { device: d, name: 'P' + (i + 1) }; }), mission: mi, diff: ui.rules.diff, maxParts: RR.settings.perfMode ? 140 : 360 };
+    ui.storyCfg = c; ui.storySquad = squad.slice();
+    ui.story = new RR.Story(c); ui.sgame = { paused: false, cur: 0, t: 0 };
+    RR.render.invalidate();
+    ui.go('storygame'); RR.audio.music('story');
+  };
+
+  // ------------------------------------------------------------------ map art
+  function mapBg(ctx, t, done) {
+    var i, n, x, y, a, b, k, th;
+    ctx.fillStyle = '#123a52'; ctx.fillRect(0, 0, W, H);
+    for (i = 0; i < 70; i++) { x = (RR.hash2(i, 3) * W + t * 0.1) % W; y = RR.hash2(i, 9) * H; ctx.fillStyle = 'rgba(160,220,255,0.18)'; ctx.fillRect(Math.round(x), Math.round(y + Math.sin(t * 0.03 + i) * 2), 6, 1); }
+    // dotted route the chopper follows
+    for (i = 0; i < NODES.length - 1; i++) {
+      a = NODES[i]; b = NODES[i + 1];
+      for (k = 0; k <= 20; k++) { x = a[0] + (b[0] - a[0]) * k / 20; y = a[1] + (b[1] - a[1]) * k / 20 - Math.sin(k / 20 * Math.PI) * 18; ctx.fillStyle = i < done ? '#ffd24a' : 'rgba(255,255,255,0.35)'; if (k % 2 === 0) ctx.fillRect(Math.round(x), Math.round(y), 2, 2); }
+    }
+    for (i = 0; i < NODES.length; i++) {
+      x = NODES[i][0]; y = NODES[i][1]; th = ISLE[RR.MISSIONS[i].theme] || ISLE.jungle;
+      ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(x - 40, y + 10, 80, 2);
+      RR.disc(ctx, x, y + 4, 30, '#0c2a3a'); RR.disc(ctx, x, y, 28, th[0]); RR.disc(ctx, x - 6, y - 5, 17, th[1]);
+      for (k = 0; k < 4; k++) { n = RR.hash2(i, k); ctx.fillStyle = th[0]; ctx.fillRect(Math.round(x - 20 + n * 34), Math.round(y - 10 + RR.hash2(k, i) * 16), 3, 3); }
+    }
+  }
+  function node(ctx, i, sel, done, t) {
+    var x = NODES[i][0], y = NODES[i][1], open = i <= done, won = i < done, r = sel ? 10 + Math.round(Math.sin(t * 0.15)) : 9;
+    RR.disc(ctx, x, y, r + 2, INK); RR.disc(ctx, x, y, r, won ? '#2c9a4a' : (open ? '#ffd24a' : '#4a5468'));
+    RR.text(ctx, String(i + 1), x + 1, y - 4, 2, won ? WHITE : INK, 0.5);
+    if (won) { ctx.fillStyle = INK; ctx.fillRect(x + 8, y - 26, 2, 20); ctx.fillStyle = '#7dff4a'; ctx.fillRect(x + 10, y - 26, 10, 6); ctx.fillStyle = '#2a7a2c'; ctx.fillRect(x + 12, y - 25, 3, 3); }
+    if (!open) { ctx.fillStyle = INK; ctx.fillRect(x - 4, y + 12, 9, 7); ctx.fillStyle = '#8fa0b8'; ctx.fillRect(x - 3, y + 13, 7, 5); ctx.fillStyle = INK; ctx.fillRect(x - 2, y + 9, 1, 4); ctx.fillRect(x + 2, y + 9, 1, 4); }
+  }
+  function squadBox(ctx, squad, x, y) {
+    var i, d, txt;
+    for (i = 0; i < 4; i++) {
+      d = squad[i];
+      ctx.fillStyle = d ? 'rgba(125,255,74,0.14)' : 'rgba(255,255,255,0.05)'; ctx.fillRect(x + i * 76, y, 72, 22);
+      RR.text(ctx, 'P' + (i + 1), x + i * 76 + 4, y + 3, 1, d ? GREEN : DIM, 0);
+      txt = d ? devLabel(d) : 'PRESS A';
+      RR.text(ctx, txt.length > 13 ? txt.slice(0, 12) + '.' : txt, x + i * 76 + 4, y + 12, 1, d ? WHITE : DIM, 0);
+    }
+  }
+
+  // ------------------------------------------------------------------ intro
+  S.storyintro = {
+    update: function (st) {
+      if (st.t > 30 && (I.anyPressed('a') || I.anyPressed('start') || I.anyPressed('b'))) {
+        var p = RR.storyProgress(); p.seenIntro = true; RR.saveStoryProgress(p); sfx('confirm'); ui.go('storymap');
+      }
+    },
+    draw: function (ctx, st) {
+      var t = st.t, i, n = Math.floor(t / 2), shown = 0, line;
+      ctx.fillStyle = 'rgba(6,10,20,0.55)'; ctx.fillRect(0, 0, W, H);
+      RR.drawHeli(ctx, (t * 1.6) % (W + 260) - 130, 70 + Math.sin(t * 0.05) * 4, { t: t, tilt: 0.12, dir: 1 });
+      RR.text(ctx, 'OPERATION LILYPAD', W / 2, 120, 5, GOLD, 0.5, INK);
+      for (i = 0; i < RR.STORY_INTRO.length; i++) {
+        line = RR.STORY_INTRO[i];
+        if (shown >= n) break;
+        RR.text(ctx, line.slice(0, Math.max(0, n - shown)), W / 2, 176 + i * 18, 2, i >= 3 ? GREEN : WHITE, 0.5, INK);
+        shown += line.length + 4;
+      }
+      if (t > 30) K.hint(ctx, 'A: CONTINUE');
+    }
+  };
+
+  // ------------------------------------------------------------------ campaign map
+  S.storymap = {
+    update: function (st) {
+      var prog = RR.storyProgress(), last = Math.min(prog.done, RR.MISSIONS.length - 1), nav = I.anyNav(), d, i, tx, ty;
+      if (!st.init) {
+        st.init = true; st.cur = ui.storyCur === undefined ? last : Math.min(ui.storyCur, last);
+        st.hx = NODES[st.cur][0]; st.hy = NODES[st.cur][1] - 44;
+        st.squad = ui.storySquad && ui.storySquad.length ? ui.storySquad.filter(function (id) { return I.connected(id); }) : [];
+        if (!st.squad.length) st.squad = [ui.lead];
+      }
+      if (nav.x) { i = Math.max(0, Math.min(last, st.cur + nav.x)); if (i !== st.cur) { st.cur = i; ui.storyCur = i; sfx('menuMove'); } }
+      if (I.anyPressed('lb') || I.anyPressed('rb')) { ui.rules.diff = RR.diffStep(ui.rules.diff, I.anyPressed('lb') ? -1 : 1); saveRules(); sfx('menuMove'); }
+      if (I.anyPressed('y')) { sfx('confirm'); ui.go('storyheroes'); return; }
+      d = I.anyPressed('b');
+      if (d) { i = st.squad.indexOf(d); if (i > 0) { st.squad.splice(i, 1); sfx('back'); } else { sfx('back'); ui.storySquad = null; ui.go('main'); return; } }
+      d = I.anyPressed('a') || I.anyPressed('start');
+      if (d) {
+        if (st.squad.indexOf(d) < 0) { if (st.squad.length < 4) { st.squad.push(d); sfx('join'); I.vibrate(d, 0.4, 130); } }
+        else { sfx('confirm'); ui.storyCur = st.cur; ui.storyStart(st.cur, st.squad); return; }
+      }
+      // the chopper flies to the chosen mission
+      tx = NODES[st.cur][0]; ty = NODES[st.cur][1] - 44;
+      st.vx = (tx - st.hx) * 0.06; st.hx += st.vx; st.hy += (ty - st.hy) * 0.06;
+      if ((ui.t % 9) === 0) sfx('rotor', 0.45);
+    },
+    draw: function (ctx, st) {
+      var prog = RR.storyProgress(), m, i, best, t = ui.t, d = ui.rules.diff, sd;
+      if (!st.init) return;
+      mapBg(ctx, t, prog.done);
+      for (i = 0; i < NODES.length; i++) node(ctx, i, i === st.cur, prog.done, t);
+      RR.drawHeli(ctx, st.hx, st.hy + Math.sin(t * 0.07) * 2, { t: t, tilt: RR.clamp(st.vx * 0.04, -0.25, 0.25), dir: 1, scale: 0.5 });
+      RR.text(ctx, 'OPERATION LILYPAD', W / 2, 8, 4, GOLD, 0.5, INK);
+      m = RR.MISSIONS[st.cur]; best = prog.best[m.id]; sd = RR.storyDiff(d);
+      K.panel(ctx, 10, 268, 620, 72);
+      RR.text(ctx, 'MISSION ' + (st.cur + 1) + ': ' + m.name, 20, 274, 2, WHITE, 0, INK);
+      RR.text(ctx, m.brief[0], 20, 290, 1, '#c8d4e8', 0);
+      RR.text(ctx, (st.cur < prog.done ? 'LIBERATED' + (best ? '   BEST ' + (best / 60).toFixed(1) + 'S' : '') : 'NOT LIBERATED YET') + '   ' + m.zones.length + ' ZONES', 20, 300, 1, st.cur < prog.done ? GREEN : GOLD, 0);
+      RR.text(ctx, 'TOADS: ', 400, 274, 1, DIM, 0); RR.text(ctx, '< ' + RR.DIFFS[d] + ' >', 440, 274, 1, RR.DIFF_COLORS[d], 0);
+      RR.text(ctx, 'SQUAD LIVES ' + sd.lives + ' +2 PER EXTRA FROG', 400, 286, 1, DIM, 0);
+      RR.text(ctx, 'HEROES ' + prog.heroes + '/' + RR.HEROES.length, 400, 298, 1, DIM, 0);
+      squadBox(ctx, st.squad, 20, 312);
+      if (st.squad.length < 4) RR.text(ctx, 'MORE FROGS: PRESS A', 330, 318, 1, (t & 32) ? GREEN : DIM, 0);
+      K.hint(ctx, 'LEFT/RIGHT: MISSION   A: GO   LB/RB: TOAD LEVEL   Y: HEROES   B: BACK (OR LEAVE THE SQUAD)');
+    }
+  };
+
+  // ------------------------------------------------------------------ heroes roster
+  S.storyheroes = {
+    update: function () { if (I.anyPressed('b') || I.anyPressed('a') || I.anyPressed('y')) { sfx('back'); ui.go('storymap'); } },
+    draw: function (ctx) {
+      var prog = RR.storyProgress(), i, Hh, x, y, open, c;
+      K.title(ctx, 'THE SQUAD');
+      for (i = 0; i < RR.HEROES.length; i++) {
+        Hh = RR.HEROES[i]; x = 18 + (i % 2) * 308; y = 48 + Math.floor(i / 2) * 70; open = i < prog.heroes; c = RR.COLORS[Hh.color];
+        K.panel(ctx, x, y, 296, 62);
+        if (open) {
+          K.bigFrog(ctx, x + 30, y + 54, 3, { dir: 1, color: Hh.color, skin: Hh.skin, hat: Hh.hat, pose: 'idle', t: ui.t + i * 20, item: RR.WEAPONS[Hh.gun] });
+          RR.text(ctx, Hh.name, x + 64, y + 6, 2, c.light, 0, INK);
+          RR.text(ctx, 'GUN: ' + RR.WEAPONS[Hh.gun].name, x + 64, y + 24, 1, DIM, 0);
+          RR.text(ctx, 'Y: ' + Hh.powerName, x + 64, y + 36, 1, GOLD, 0);
+          RR.text(ctx, Hh.desc, x + 64, y + 48, 1, '#c8d4e8', 0);
+        } else {
+          ctx.globalAlpha = 0.25; K.bigFrog(ctx, x + 30, y + 54, 3, { dir: 1, color: 7, skin: Hh.skin, hat: 0, pose: 'idle', t: 0 }); ctx.globalAlpha = 1;
+          RR.text(ctx, '? ? ?', x + 64, y + 10, 2, DIM, 0);
+          RR.text(ctx, 'FREE A CAGED FROG IN A MISSION', x + 64, y + 32, 1, DIM, 0);
+          RR.text(ctx, 'TO UNLOCK THIS HERO', x + 64, y + 42, 1, DIM, 0);
+        }
+      }
+      K.hint(ctx, 'EVERY FROG YOU FREE: +1 LIFE AND YOU BECOME A NEW HERO.   B: BACK');
+    }
+  };
+
+  // ------------------------------------------------------------------ the mission
+  var SPAUSE = [
+    { label: 'RESUME', act: function () { ui.sgame.paused = false; } },
+    { label: 'RESTART MISSION', act: function () { ui.storyStart(ui.story.mi, ui.storySquad); } },
+    { label: 'QUIT TO MAP', act: function () { ui.story = null; ui.go('storymap'); } }
+  ];
+  function squadPressed(name) { var sq = ui.storySquad || [], i; for (i = 0; i < sq.length; i++) if (I.pressed(sq[i], name)) return sq[i]; return null; }
+  S.storygame = {
+    update: function () {
+      var s = ui.story, g = ui.sgame, w, i, q, d;
+      if (!s) { ui.go('storymap'); return; }
+      g.t++;
+      if (g.paused) {
+        if (I.anyPressed('b') || I.anyPressed('start')) { g.paused = false; sfx('back'); return; }
+        K.listUpdate(g, SPAUSE); return;
+      }
+      if (I.anyPressed('start') && s.state !== 'won' && s.state !== 'failed' && s.state !== 'brief') { g.paused = true; g.cur = 0; sfx('confirm'); return; }
+      if (s.state === 'brief' && ((g.t > 30 && (squadPressed('a') || squadPressed('start'))) || s.timer > 900)) { sfx('confirm'); s.go(); }
+      s.update(function (k) { var dv = I.dev(s.cfg.players[k].device); return dv && dv.connected ? dv.st : null; });
+      w = s.world;
+      for (i = 0; i < w.sfxQ.length; i++) { q = w.sfxQ[i]; RR.audio.play(q.name, q.pitch); }
+      w.sfxQ.length = 0;
+      for (i = 0; i < w.rumbleQ.length; i++) { q = w.rumbleQ[i]; d = s.cfg.players[q.idx]; if (d && q.idx < s.n) I.vibrate(d.device, q.s, q.d, q.t); }
+      w.rumbleQ.length = 0;
+      if (s.state === 'won' && s.timer > 80) {
+        if (s.timer === 81) RR.audio.music('menu');
+        if (I.anyPressed('a')) { sfx('confirm'); ui.storyCur = Math.min(s.mi + 1, RR.MISSIONS.length - 1); ui.story = null; ui.go(s.mi === RR.MISSIONS.length - 1 ? 'storyend' : 'storymap'); }
+      }
+      if (s.state === 'failed' && s.timer > 60) {
+        if (I.anyPressed('a')) { sfx('confirm'); ui.storyStart(s.mi, ui.storySquad); return; }
+        if (I.anyPressed('b')) { sfx('back'); ui.story = null; ui.go('storymap'); }
+      }
+    },
+    draw: function (ctx) {
+      var s = ui.story, g = ui.sgame, i, k, y, Hh;
+      if (!s) return;
+      RR.render.world(ctx, s);
+      if (s.state === 'brief') {
+        ctx.fillStyle = 'rgba(6,10,20,0.72)'; ctx.fillRect(0, 0, W, H);
+        RR.text(ctx, 'MISSION ' + (s.mi + 1), W / 2, 42, 2, DIM, 0.5, INK);
+        RR.text(ctx, s.mission.name, W / 2, 60, 5, GOLD, 0.5, INK);
+        k = Math.floor(s.timer / 2);
+        for (i = 0; i < s.mission.brief.length; i++) { y = s.mission.brief[i]; RR.text(ctx, y.slice(0, Math.max(0, k)), W / 2, 112 + i * 18, 2, WHITE, 0.5, INK); k -= y.length + 3; }
+        K.panel(ctx, 70, 186, 500, 112);
+        RR.text(ctx, 'YOUR SQUAD', W / 2, 192, 1, DIM, 0.5);
+        for (i = 0; i < s.n; i++) {
+          Hh = RR.HEROES[s.heroOf[i]];
+          K.bigFrog(ctx, W / 2 - (s.n - 1) * 60 + i * 120, 250, 3, { dir: 1, color: Hh.color, skin: Hh.skin, hat: Hh.hat, pose: 'idle', t: ui.t + i * 30, item: RR.WEAPONS[Hh.gun] });
+          RR.text(ctx, 'P' + (i + 1) + ' ' + Hh.name, W / 2 - (s.n - 1) * 60 + i * 120, 258, 1, RR.COLORS[Hh.color].light, 0.5, INK);
+          RR.text(ctx, 'Y: ' + Hh.powerName, W / 2 - (s.n - 1) * 60 + i * 120, 270, 1, GOLD, 0.5, INK);
+        }
+        RR.text(ctx, 'X SHOOT   A JUMP   Y SUPERPOWER   B QUACK   FREE THE CAGED FROGS!', W / 2, 284, 1, '#c8d4e8', 0.5);
+        if (g.t > 30) RR.text(ctx, 'A: LET US GO!', W / 2, 312, 3, (ui.t & 16) ? GREEN : WHITE, 0.5, INK);
+      } else if (s.state === 'won') {
+        k = Math.min(1, s.timer / 30);
+        ctx.fillStyle = 'rgba(6,10,20,' + (0.7 * k) + ')'; ctx.fillRect(0, 0, W, H);
+        RR.drawHeli(ctx, W / 2 + Math.sin(ui.t * 0.02) * 30, 80, { t: ui.t, tilt: 0.05, dir: 1, scale: 1 });
+        RR.text(ctx, 'MISSION COMPLETE!', W / 2, 128, 5, GREEN, 0.5, INK);
+        RR.text(ctx, s.mission.name + ' IS LIBERATED', W / 2, 168, 2, WHITE, 0.5, INK);
+        RR.text(ctx, 'TIME ' + (s.stats.ticks / 60).toFixed(1) + 'S    TOADS ' + s.stats.kills + '    FROGS FREED ' + s.stats.rescued + '    LIVES LEFT ' + s.lives, W / 2, 196, 1, GOLD, 0.5, INK);
+        for (i = 0; i < s.stats.unlocked.length; i++) { Hh = RR.HEROES[s.stats.unlocked[i]]; RR.text(ctx, 'NEW HERO: ' + Hh.name + ' - ' + Hh.powerName, W / 2, 214 + i * 12, 1, RR.COLORS[Hh.color].light, 0.5, INK); }
+        if (s.timer > 80) RR.text(ctx, 'A: ' + (s.mi === RR.MISSIONS.length - 1 ? 'THE END' : 'BACK TO THE MAP'), W / 2, 300, 3, (ui.t & 16) ? GOLD : WHITE, 0.5, INK);
+      } else if (s.state === 'failed') {
+        ctx.fillStyle = 'rgba(30,6,10,' + Math.min(0.7, s.timer / 40) + ')'; ctx.fillRect(0, 0, W, H);
+        RR.text(ctx, 'MISSION FAILED', W / 2, 120, 5, '#ff6070', 0.5, INK);
+        RR.text(ctx, 'THE SQUAD IS OUT OF LIVES', W / 2, 162, 2, WHITE, 0.5, INK);
+        if (s.timer > 60) RR.text(ctx, 'A: TRY AGAIN    B: BACK TO THE MAP', W / 2, 220, 2, (ui.t & 16) ? GOLD : WHITE, 0.5, INK);
+      }
+      if (g.paused) {
+        ctx.fillStyle = 'rgba(10,14,22,0.7)'; ctx.fillRect(0, 0, W, H);
+        RR.text(ctx, 'PAUSED', W / 2, 84, 6, GOLD, 0.5, INK);
+        K.panel(ctx, W / 2 - 130, 140, 260, 92); K.listDraw(ctx, g, SPAUSE, W / 2 - 116, 154, 25, 2, 232);
+        K.hint(ctx, 'A: SELECT   B / MENU: RESUME');
+      }
+    }
+  };
+
+  // ------------------------------------------------------------------ the end
+  S.storyend = {
+    update: function (st) { if (st.t > 60 && (I.anyPressed('a') || I.anyPressed('b'))) { sfx('confirm'); ui.go('storymap'); } },
+    draw: function (ctx, st) {
+      var t = st.t, i, Hh, x;
+      ctx.fillStyle = 'rgba(6,10,20,0.45)'; ctx.fillRect(0, 0, W, H);
+      RR.drawHeli(ctx, (t * 1.4) % (W + 260) - 130, 52 + Math.sin(t * 0.05) * 4, { t: t, tilt: 0.1, dir: 1 });
+      RR.text(ctx, 'THE GREAT SWAMP IS FREE!', W / 2, 100, 4, GOLD, 0.5, INK);
+      for (i = 0; i < RR.STORY_ENDING.length; i++) RR.text(ctx, RR.STORY_ENDING[i], W / 2, 140 + i * 16, 2, i === 3 ? GREEN : WHITE, 0.5, INK);
+      for (i = 0; i < RR.HEROES.length; i++) {
+        Hh = RR.HEROES[i]; x = 60 + i * 74;
+        K.bigFrog(ctx, x, 318 - Math.abs(Math.sin(t * 0.12 + i)) * 10, 2, { dir: i % 2 ? -1 : 1, color: Hh.color, skin: Hh.skin, hat: Hh.hat, pose: 'idle', t: t + i * 9, croak: ((t + i * 20) % 90) < 20 ? 0.8 : 0 });
+      }
+      if (t > 60) K.hint(ctx, 'THANK YOU FOR PLAYING OPERATION LILYPAD!   A: BACK TO THE MAP');
+    }
+  };
+})(typeof window !== 'undefined' ? window : this);
+
+
 /* ---- src/ui-editor.js ---- */
 /* RIBBIT RUMBLE - level editor: paint arenas tile by tile, test-play them, save to 4 slots */
 (function (root) {
@@ -4996,6 +6476,7 @@
     doc.addEventListener('visibilitychange', function () {
       hidden = doc.hidden;
       if (hidden && RR.ui.screen === 'game' && RR.ui.game && RR.ui.match && RR.ui.match.cfg.mode !== 'demo') { RR.ui.game.paused = true; RR.ui.game.cur = 0; }
+      if (hidden && RR.ui.screen === 'storygame' && RR.ui.sgame && RR.ui.story && RR.ui.story.state !== 'brief') { RR.ui.sgame.paused = true; RR.ui.sgame.cur = 0; }
     });
     doc.addEventListener('fullscreenchange', function () { var fs = !!doc.fullscreenElement; if (RR.settings.fullscreen !== fs) { RR.settings.fullscreen = fs; RR.saveSettings(); } });
     RR.applyDisplay();
