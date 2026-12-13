@@ -1,11 +1,11 @@
-/* Ribbit Rumble v1.2.3 - production bundle (17 modules). Original code and assets. */
+/* Ribbit Rumble v1.3.0 - production bundle (17 modules). Original code and assets. */
 
 /* ---- src/core.js ---- */
 /* RIBBIT RUMBLE - core: namespace, constants, utils, storage, settings */
 (function (root) {
   'use strict';
   var RR = root.RR = root.RR || {};
-  RR.VERSION = '1.2.3';
+  RR.VERSION = '1.3.0';
   RR.W = 640; RR.H = 360;            // internal resolution (16:9)
   RR.TILE = 16; RR.COLS = 40; RR.ROWS = 22;
   RR.OY = 4;                          // vertical offset of the playfield on screen
@@ -1073,7 +1073,7 @@
       idx: this.players.length, name: cfg.name || ('P' + (this.players.length + 1)), color: cfg.color || 0, skin: cfg.skin || 0, hat: cfg.hat || 0,
       bot: !!cfg.bot, diff: cfg.diff === undefined ? 1 : cfg.diff,
       x: 0, y: 0, w: 10, h: STAND_H, vx: 0, vy: 0, face: 1, ground: false, gtile: 0, plat: null, drop: 0,
-      coyote: 0, jumpBuf: 0, jumping: false, crouch: false, slide: 0, stun: 0, rag: false, ragT: 0, dead: false, deadT: 0, held: null,
+      coyote: 0, jumpBuf: 0, airJumps: 1, jumping: false, crouch: false, slide: 0, stun: 0, rag: false, ragT: 0, dead: false, deadT: 0, held: null,
       inp: RR.blankInput(), prev: RR.blankInput(), aimUp: false, croakT: 0, swingT: 0, fireT: 0, throwT: 0, landT: 0,
       rot: 0, teleCd: 0, anim: 0, tongue: null, cause: '',
       glide: false, carry: null, carriedBy: null, thrownT: 0, thrownBy: null, lastHitBy: null, lastHitT: -999,
@@ -1185,7 +1185,7 @@
     } else { p.vx *= fr; if (Math.abs(p.vx) < 0.05) p.vx = 0; }
 
     // jumping (buffer + coyote + variable height) and dropping through thin platforms
-    if (p.ground) p.coyote = 6; else if (p.coyote > 0) p.coyote--;
+    if (p.ground) { p.coyote = 6; p.airJumps = 1; } else if (p.coyote > 0) p.coyote--;
     if (jumpP) p.jumpBuf = 7; else if (p.jumpBuf > 0) p.jumpBuf--;
     var onThin = p.ground && (isOneWay(p.gtile) || p.plat);
     if (jumpP && onThin && (inp.my > 0.5 || inp.crouch)) {
@@ -1194,6 +1194,12 @@
       p.vy = -JUMP; p.jumpBuf = 0; p.coyote = 0; p.jumping = true; p.ground = false; p.slide = 0;
       this.sfx('jump', p.x);
       this.burst(p.x + p.w / 2, p.y + p.h, 3, { color: '#f0f0f0', speed: 1, life: 12, grav: 0, size: 2 });
+    } else if (jumpP && !p.ground && p.airJumps > 0 && !stunned && !p.carriedBy && !this.frozen &&
+        !(p.vy > 0 && !this.boxFree(p.x, p.y + p.h, p.w, 10))) {
+      // double jump: one extra jump in the air (a press just above the floor stays a buffered ground jump)
+      p.airJumps--; p.vy = -JUMP * 0.9; p.jumpBuf = 0; p.jumping = true; p.slide = 0; p.landT = 0;
+      this.sfx('jump2', p.x);
+      this.burst(p.x + p.w / 2, p.y + p.h, 6, { color: '#ffffff', speed: 1.6, life: 14, grav: 0, size: 2 });
     }
     if (p.jumping && !inp.jump && p.vy < -2.2) { p.vy = -2.2; p.jumping = false; }
     if (p.vy >= 0) p.jumping = false;
@@ -1220,7 +1226,7 @@
         this.burst(p.x + p.w / 2, p.y + p.h, 4, { color: '#f0f0f0', speed: 1.2, life: 12, grav: 0, size: 2 });
       }
       if (p.gtile === FALLP) this.touchFalling(p);
-      if (this.springUnder(p) >= 0) { p.vy = -SPRINGV; p.ground = false; p.jumping = false; p.coyote = 0; p.jumpBuf = 0; }
+      if (this.springUnder(p) >= 0) { p.vy = -SPRINGV; p.ground = false; p.jumping = false; p.coyote = 0; p.jumpBuf = 0; p.airJumps = 1; }
     } else { p.ground = false; if (hy < 0) p.vy = 0; p.stats.air++; }
     if (p.carry) { if (p.carry.carriedBy !== p) p.carry = null; else this.placeCarried(p); }
 
@@ -3481,6 +3487,26 @@
   var ac = null, master = null, sfxG = null, musG = null, noiseBuf = null, timer = null;
   var track = null, wantTrack = null, step = 0, nextT = 0, voices = 0;
   var _ = null;
+  // the one recorded sound: a duck quack (assets/sfx/quack.wav, cut from a free sound the user supplied). Synth fallback until it loads
+  var quackBuf = null;
+  function loadQuack() {
+    try {
+      var x = new root.XMLHttpRequest();
+      x.open('GET', 'assets/sfx/quack.wav', true); x.responseType = 'arraybuffer';
+      x.onload = function () {
+        if (!ac || !x.response || (x.status && x.status !== 200)) return;
+        try { ac.decodeAudioData(x.response, function (b) { quackBuf = b; }, function () { /* keep the synth quack */ }); } catch (e) { /* keep the synth quack */ }
+      };
+      x.send();
+    } catch (e) { /* no file access: keep the synth quack */ }
+  }
+  function sample(buf, rate, vol) {
+    if (!ac || voices > 40) return;
+    var s = ac.createBufferSource(), g = ac.createGain();
+    s.buffer = buf; s.playbackRate.value = rate; g.gain.value = vol;
+    s.connect(g); g.connect(sfxG); s.start(ac.currentTime);
+    voices++; s.onended = function () { voices--; };
+  }
 
   function tone(type, f0, f1, dur, vol, delay, dest) {
     if (!ac || voices > 40) return;
@@ -3526,6 +3552,7 @@
     back: function () { tone('square', 440, 300, 0.1, 0.13); },
     join: function (p) { tone('triangle', 400 * p, 800 * p, 0.12, 0.25); tone('square', 800 * p, 1200 * p, 0.1, 0.1, 0.1); },
     jump: function () { tone('square', 280, 620, 0.11, 0.1); },
+    jump2: function () { tone('square', 480, 980, 0.09, 0.1); tone('triangle', 720, 1400, 0.08, 0.12, 0.04); },
     land: function () { noise(0.06, 0.18, 500); },
     thud: function () { noise(0.09, 0.25, 300); tone('sine', 110, 60, 0.1, 0.25); },
     slide: function () { noise(0.22, 0.12, 3000, 'highpass'); },
@@ -3533,6 +3560,7 @@
     croak: function (p) { if (RR.settings.croakSound === 'ribbit') SFX.ribbit(p); else SFX.quack(p); },
     // "QUA-ACK": nasal, buzzy, pitch rises a little then falls; the formants slide like a beak opening
     quack: function (p) {
+      if (quackBuf) { sample(quackBuf, RR.clamp(p, 0.6, 1.7), 0.5); return; }
       voice([[0, 520 * p], [0.035, 610 * p], [0.12, 520 * p], [0.21, 360 * p]], 0.22, 0.4, [[1050 * p, 3, 1350 * p], [2300 * p, 5, 2700 * p], [520 * p, 2]]);
       noise(0.05, 0.1, 2600 * p, 'bandpass');
     },
@@ -3636,6 +3664,7 @@
         for (i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
         A.applyVolumes();
         timer = root.setInterval(sched, 50);
+        loadQuack();
         A.ready = true;
       } catch (e) { ac = null; }
     },
@@ -3646,6 +3675,7 @@
       if (ac && wantTrack !== track) { track = wantTrack; step = 0; nextT = 0; }
     },
     running: function () { return !!(ac && ac.state === 'running'); },
+    quackLoaded: function () { return !!quackBuf; },
     // dev helper: render one effect offline (silently) and hand back the AudioBuffer: RR.audio.renderSfx('quack', 1, 0.5).then(...)
     renderSfx: function (name, pitch, secs) {
       var OAC = root.OfflineAudioContext || root.webkitOfflineAudioContext, save = [ac, sfxG, noiseBuf, voices], off, i, d, out;
@@ -4073,7 +4103,7 @@
     howto: {
       update: function () { if (I.anyPressed('b') || I.anyPressed('a')) { sfx('back'); ui.go('main'); } },
       draw: function (ctx) {
-        var L = [['STICK/D-PAD', 'MOVE, AIM UP. HOLD DOWN = CROUCH, DOWN WHILE RUNNING = SLIDE'], ['A', 'JUMP (HOLD = HIGHER, KEEP HOLDING = FLUTTER). DOWN + A: DROP THROUGH'], ['X', 'SHOOT / USE WEAPON'],
+        var L = [['STICK/D-PAD', 'MOVE, AIM UP. HOLD DOWN = CROUCH, DOWN WHILE RUNNING = SLIDE'], ['A', 'JUMP, A AGAIN IN THE AIR = DOUBLE JUMP. HOLD = FLUTTER. DOWN+A: DROP'], ['X', 'SHOOT / USE WEAPON'],
           ['Y', 'GRAB / THROW (UP+Y HIGH, DOWN+Y DROP). PUTS ON HATS AND ARMOR'], ['B', 'QUACK! (TRIGGERS BEND THE PITCH, SETTINGS: RIBBIT)'], ['LB', 'STRAFE - HOLD TO KEEP FACING THE SAME WAY'], ['RB', 'RAGDOLL - GO LIMP, PRESS AGAIN TO GET UP'], ['MENU', 'PAUSE']], i;
         title(ctx, 'HOW TO PLAY'); panel(ctx, 40, 50, 560, 262);
         for (i = 0; i < L.length; i++) { RR.text(ctx, L[i][0], 180, 62 + i * 17, 2, GOLD, 1); RR.text(ctx, L[i][1], 194, 65 + i * 17, 1, WHITE, 0); }
@@ -4117,9 +4147,9 @@
       update: function () { if (I.anyPressed('b') || I.anyPressed('a')) { sfx('back'); ui.go('main'); } },
       draw: function (ctx) {
         title(ctx, 'CREDITS'); panel(ctx, 100, 56, 440, 240);
-        ['RIBBIT RUMBLE  V' + RR.VERSION, '', 'AN ORIGINAL COUCH PARTY BRAWLER', 'DESIGN, CODE, PIXEL ART, SOUND AND MUSIC', 'ALL GENERATED PROCEDURALLY - NO EXTERNAL ASSETS', '',
+        ['RIBBIT RUMBLE  V' + RR.VERSION, '', 'AN ORIGINAL COUCH PARTY BRAWLER', 'DESIGN, CODE, PIXEL ART, SOUND AND MUSIC', 'ALL GENERATED PROCEDURALLY', 'EXCEPT THE DUCK QUACK: FREESOUND_COMMUNITY (PIXABAY)',
           'ENGINE: HTML5 CANVAS 2D + WEB AUDIO + GAMEPAD API', 'FIXED 60 HZ SIMULATION, ZERO DEPENDENCIES', '', RR.LEVELS.length + ' ARENAS   ' + RR.WEAPON_IDS.length + ' WEAPONS   ' + (RR.HATS.length - 1) + ' HATS   3 BOT LEVELS', '',
-          'THANKS FOR PLAYING. NOW GO CROAK AT YOUR FRIENDS.'].forEach(function (s, i) { RR.text(ctx, s, W / 2, 70 + i * 18, i === 0 ? 3 : (i > 5 ? 1 : 2), i === 0 ? GREEN : (i === 11 ? GOLD : WHITE), 0.5, i === 0 ? INK : null); });
+          'THANKS FOR PLAYING. NOW GO QUACK AT YOUR FRIENDS.'].forEach(function (s, i) { RR.text(ctx, s, W / 2, 70 + i * 18, i === 0 ? 3 : (i > 4 ? 1 : 2), i === 0 ? GREEN : (i === 11 ? GOLD : WHITE), 0.5, i === 0 ? INK : null); });
         hint(ctx, 'A / B: BACK');
       }
     }
