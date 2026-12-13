@@ -1,11 +1,11 @@
-/* Ribbit Rumble v1.3.0 - production bundle (17 modules). Original code and assets. */
+/* Ribbit Rumble v1.3.1 - production bundle (17 modules). Original code and assets. */
 
 /* ---- src/core.js ---- */
 /* RIBBIT RUMBLE - core: namespace, constants, utils, storage, settings */
 (function (root) {
   'use strict';
   var RR = root.RR = root.RR || {};
-  RR.VERSION = '1.3.0';
+  RR.VERSION = '1.3.1';
   RR.W = 640; RR.H = 360;            // internal resolution (16:9)
   RR.TILE = 16; RR.COLS = 40; RR.ROWS = 22;
   RR.OY = 4;                          // vertical offset of the playfield on screen
@@ -1130,7 +1130,7 @@
     if (p.netted && p.stun <= 0) p.netted = false;
     var stunned = p.stun > 0 || p.rag;
     var tauntP = raw.taunt && !prev.taunt;
-    if (tauntP && p.croakT <= 0 && (!stunned || p.carriedBy)) {
+    if (tauntP && (!stunned || p.carriedBy)) {   // every press quacks again at once, even over the previous quack
       p.croakT = 28; p.stats.croaks++;
       this.sfx('croak', p.x, (0.8 + p.idx * 0.13) * (1 + 0.7 * RR.clamp(raw.pitch || 0, 0, 1)));
     }
