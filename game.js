@@ -1,11 +1,11 @@
-/* Ribbit Rumble v1.2.2 - production bundle (17 modules). Original code and assets. */
+/* Ribbit Rumble v1.2.3 - production bundle (17 modules). Original code and assets. */
 
 /* ---- src/core.js ---- */
 /* RIBBIT RUMBLE - core: namespace, constants, utils, storage, settings */
 (function (root) {
   'use strict';
   var RR = root.RR = root.RR || {};
-  RR.VERSION = '1.2.2';
+  RR.VERSION = '1.2.3';
   RR.W = 640; RR.H = 360;            // internal resolution (16:9)
   RR.TILE = 16; RR.COLS = 40; RR.ROWS = 22;
   RR.OY = 4;                          // vertical offset of the playfield on screen
@@ -53,6 +53,7 @@
     master: 8, music: 5, sfx: 9,        // 0..10
     shake: true, vibration: true, fullscreen: false,
     camera: true,                       // dynamic camera: zoom in on the area where the frogs are
+    croakSound: 'quack',                // B button sound: 'quack' (duck) or 'ribbit' (frog)
     perfMode: false, safeArea: 0,       // safe area in percent (0..10)
     showFps: false, resolution: 'AUTO', // AUTO | 720P | 1080P
     mapVer: 2,
@@ -3500,6 +3501,25 @@
     voices++; s.onended = function () { voices--; };
   }
 
+  // a buzzy, nasal voice: a sawtooth (plus a square an octave down) through two vocal-tract style band filters.
+  // pts: [[time, freq], ...] pitch contour; used for the duck quack
+  function voice(pts, dur, vol, formants, delay) {
+    if (!ac || voices > 40) return;
+    var t = ac.currentTime + (delay || 0), o = ac.createOscillator(), o2 = ac.createOscillator(), g = ac.createGain(), mix = ac.createGain(), i, f;
+    o.type = 'sawtooth'; o2.type = 'square';
+    o.frequency.setValueAtTime(pts[0][1], t); o2.frequency.setValueAtTime(pts[0][1] / 2, t);
+    for (i = 1; i < pts.length; i++) { o.frequency.linearRampToValueAtTime(pts[i][1], t + pts[i][0]); o2.frequency.linearRampToValueAtTime(pts[i][1] / 2, t + pts[i][0]); }
+    o.connect(mix); o2.connect(mix);
+    for (i = 0; i < formants.length; i++) {
+      f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.setValueAtTime(formants[i][0], t); f.Q.setValueAtTime(formants[i][1], t);
+      if (formants[i][2]) f.frequency.linearRampToValueAtTime(formants[i][2], t + dur);
+      mix.connect(f); f.connect(g);
+    }
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + 0.012); g.gain.setValueAtTime(vol, t + dur * 0.55); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    g.connect(sfxG); o.start(t); o2.start(t); o.stop(t + dur + 0.03); o2.stop(t + dur + 0.03);
+    voices += 2; o.onended = function () { voices -= 2; };
+  }
+
   var SFX = {
     menuMove: function () { tone('square', 520, 520, 0.045, 0.12); },
     confirm: function () { tone('square', 660, 660, 0.06, 0.14); tone('square', 990, 990, 0.09, 0.14, 0.06); },
@@ -3509,8 +3529,15 @@
     land: function () { noise(0.06, 0.18, 500); },
     thud: function () { noise(0.09, 0.25, 300); tone('sine', 110, 60, 0.1, 0.25); },
     slide: function () { noise(0.22, 0.12, 3000, 'highpass'); },
+    // B button: a duck's QUACK (default) or the frog's RIB-BIT (Settings > B BUTTON SOUND)
+    croak: function (p) { if (RR.settings.croakSound === 'ribbit') SFX.ribbit(p); else SFX.quack(p); },
+    // "QUA-ACK": nasal, buzzy, pitch rises a little then falls; the formants slide like a beak opening
+    quack: function (p) {
+      voice([[0, 520 * p], [0.035, 610 * p], [0.12, 520 * p], [0.21, 360 * p]], 0.22, 0.4, [[1050 * p, 3, 1350 * p], [2300 * p, 5, 2700 * p], [520 * p, 2]]);
+      noise(0.05, 0.1, 2600 * p, 'bandpass');
+    },
     // "RIB-BIT": two raspy syllables made of fast pulses in the mid range (TV speakers cannot play the deep bass of a real frog)
-    croak: function (p) {
+    ribbit: function (p) {
       var i;
       for (i = 0; i < 5; i++) { tone('sawtooth', 430 * p, 360 * p, 0.024, 0.3, i * 0.026); tone('square', 215 * p, 180 * p, 0.024, 0.12, i * 0.026); }
       for (i = 0; i < 4; i++) { tone('sawtooth', 600 * p, 470 * p, 0.022, 0.3, 0.17 + i * 0.024); tone('square', 300 * p, 235 * p, 0.022, 0.12, 0.17 + i * 0.024); }
@@ -3619,6 +3646,16 @@
       if (ac && wantTrack !== track) { track = wantTrack; step = 0; nextT = 0; }
     },
     running: function () { return !!(ac && ac.state === 'running'); },
+    // dev helper: render one effect offline (silently) and hand back the AudioBuffer: RR.audio.renderSfx('quack', 1, 0.5).then(...)
+    renderSfx: function (name, pitch, secs) {
+      var OAC = root.OfflineAudioContext || root.webkitOfflineAudioContext, save = [ac, sfxG, noiseBuf, voices], off, i, d, out;
+      if (!OAC || !SFX[name]) return null;
+      off = new OAC(1, Math.round(44100 * (secs || 0.5)), 44100);
+      ac = off; sfxG = off.createGain(); sfxG.connect(off.destination); voices = 0;
+      noiseBuf = off.createBuffer(1, 44100, 44100); d = noiseBuf.getChannelData(0); for (i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      try { SFX[name](pitch || 1); } finally { out = off.startRendering(); ac = save[0]; sfxG = save[1]; noiseBuf = save[2]; voices = save[3]; }
+      return out;
+    },
     applyVolumes: function () {
       if (!ac) return;
       var s = RR.settings;
@@ -3771,9 +3808,11 @@
     var s = function () { return RR.settings; };
     function vol(k, label) { return { label: label, value: function () { return bar(s()[k]); }, left: function () { s()[k] = Math.max(0, s()[k] - 1); applySettings(); sfx('pickup'); }, right: function () { s()[k] = Math.min(10, s()[k] + 1); applySettings(); sfx('pickup'); } }; }
     function tog(k, label) { var f = function () { s()[k] = !s()[k]; applySettings(); }; return { label: label, value: function () { return onoff(s()[k]); }, left: f, right: f }; }
+    function croakPick() { s().croakSound = s().croakSound === 'ribbit' ? 'quack' : 'ribbit'; applySettings(); sfx('croak'); }
     var RES = ['AUTO', '720P', '1080P'];
     function res(d) { return function () { s().resolution = RES[wrap(RES.indexOf(s().resolution) + d, 3)]; applySettings(); }; }
     return [vol('master', 'MASTER VOLUME'), vol('music', 'MUSIC VOLUME'), vol('sfx', 'SOUND EFFECTS'), tog('shake', 'SCREEN SHAKE'), tog('camera', 'DYNAMIC CAMERA'), tog('vibration', 'VIBRATION'),
+      { label: 'B BUTTON SOUND', value: function () { return s().croakSound === 'ribbit' ? 'FROG RIBBIT' : 'DUCK QUACK'; }, left: croakPick, right: croakPick },
       tog('fullscreen', 'FULLSCREEN'), tog('perfMode', 'PERFORMANCE MODE'),
       { label: 'RESOLUTION', value: function () { return s().resolution; }, left: res(-1), right: res(1) },
       { label: 'TV SAFE AREA', value: function () { return s().safeArea + '%'; }, left: function () { s().safeArea = Math.max(0, s().safeArea - 1); applySettings(); }, right: function () { s().safeArea = Math.min(10, s().safeArea + 1); applySettings(); } },
@@ -3836,7 +3875,7 @@
         listDraw(ctx, st, MAIN, W / 2 - 96, 134, 19, 2, 192);
         bigFrog(ctx, 96, 306, 5, { dir: 1, color: 0, skin: 0, hat: 1, pose: 'idle', t: ui.t, item: RR.WEAPONS.revolver, croak: st.who ? 0 : cr });
         bigFrog(ctx, 544, 306, 5, { dir: -1, color: 4, skin: 3, hat: 5, pose: 'idle', t: ui.t + 50, item: RR.WEAPONS.banana, croak: st.who ? cr : 0 });
-        hint(ctx, 'D-PAD / STICK: MOVE    A: SELECT    B: CROAK!        MATCHES PLAYED ' + s.matches + '   TOTAL KOS ' + s.kos);
+        hint(ctx, 'D-PAD / STICK: MOVE    A: SELECT    B: QUACK!        MATCHES PLAYED ' + s.matches + '   TOTAL KOS ' + s.kos);
       }
     },
     lobby: {
@@ -4019,7 +4058,7 @@
     },
     settings: {
       update: function (st) { if (I.anyPressed('b')) { sfx('back'); ui.go('main'); return; } listUpdate(st, SETTINGS); },
-      draw: function (ctx, st) { title(ctx, 'SETTINGS'); panel(ctx, 110, 52, 420, 268); listDraw(ctx, st, SETTINGS, 126, 62, 20, 2, 388); hint(ctx, 'LEFT/RIGHT: CHANGE   A: SELECT   B: BACK        SETTINGS ARE SAVED AUTOMATICALLY'); }
+      draw: function (ctx, st) { title(ctx, 'SETTINGS'); panel(ctx, 110, 48, 420, 292); listDraw(ctx, st, SETTINGS, 126, 56, 17.5, 2, 388); hint(ctx, 'LEFT/RIGHT: CHANGE   A: SELECT   B: BACK        SETTINGS ARE SAVED AUTOMATICALLY'); }
     },
     mapping: {
       update: function (st) {
@@ -4035,7 +4074,7 @@
       update: function () { if (I.anyPressed('b') || I.anyPressed('a')) { sfx('back'); ui.go('main'); } },
       draw: function (ctx) {
         var L = [['STICK/D-PAD', 'MOVE, AIM UP. HOLD DOWN = CROUCH, DOWN WHILE RUNNING = SLIDE'], ['A', 'JUMP (HOLD = HIGHER, KEEP HOLDING = FLUTTER). DOWN + A: DROP THROUGH'], ['X', 'SHOOT / USE WEAPON'],
-          ['Y', 'GRAB / THROW (UP+Y HIGH, DOWN+Y DROP). PUTS ON HATS AND ARMOR'], ['B', 'CROAK (TRIGGERS BEND THE PITCH)'], ['LB', 'STRAFE - HOLD TO KEEP FACING THE SAME WAY'], ['RB', 'RAGDOLL - GO LIMP, PRESS AGAIN TO GET UP'], ['MENU', 'PAUSE']], i;
+          ['Y', 'GRAB / THROW (UP+Y HIGH, DOWN+Y DROP). PUTS ON HATS AND ARMOR'], ['B', 'QUACK! (TRIGGERS BEND THE PITCH, SETTINGS: RIBBIT)'], ['LB', 'STRAFE - HOLD TO KEEP FACING THE SAME WAY'], ['RB', 'RAGDOLL - GO LIMP, PRESS AGAIN TO GET UP'], ['MENU', 'PAUSE']], i;
         title(ctx, 'HOW TO PLAY'); panel(ctx, 40, 50, 560, 262);
         for (i = 0; i < L.length; i++) { RR.text(ctx, L[i][0], 180, 62 + i * 17, 2, GOLD, 1); RR.text(ctx, L[i][1], 194, 65 + i * 17, 1, WHITE, 0); }
         ['LAST FROG STANDING WINS THE ROUND. ONE HIT ELIMINATES - GRAB A WEAPON FROM THE GLOWING PADS FAST!',
