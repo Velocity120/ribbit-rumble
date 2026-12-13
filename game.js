@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
   var RR = root.RR = root.RR || {};
-  RR.VERSION = '1.0.0';
+  RR.VERSION = '1.1.0';
   RR.W = 640; RR.H = 360;            // internal resolution (16:9)
   RR.TILE = 16; RR.COLS = 40; RR.ROWS = 22;
   RR.OY = 4;                          // vertical offset of the playfield on screen
@@ -52,6 +52,7 @@
   RR.DEFAULT_SETTINGS = {
     master: 8, music: 5, sfx: 9,        // 0..10
     shake: true, vibration: true, fullscreen: false,
+    camera: true,                       // dynamic camera: zoom in on the area where the frogs are
     perfMode: false, safeArea: 0,       // safe area in percent (0..10)
     showFps: false, resolution: 'AUTO', // AUTO | 720P | 1080P
     mapVer: 2,
@@ -685,6 +686,8 @@
       p.croakT = 28; p.stats.croaks++;
       this.sfx('croak', p.x, (0.8 + p.idx * 0.13) * (1 + 0.7 * RR.clamp(raw.pitch || 0, 0, 1)));
     }
+    // holding the croak button keeps the throat sac puffed up (half of the 28-tick croak is the peak)
+    if (raw.taunt && p.croakT > 0 && p.croakT <= 14 && !stunned) p.croakT = 14;
     if (this.frozen || stunned) inp = BLANK;
     var jumpP = inp.jump && !prev.jump, grabP = inp.grab && !prev.grab, fireP = inp.fire && !prev.fire, dropP = inp.drop && !prev.drop;
     if (this.frozen) { jumpP = grabP = fireP = dropP = false; }
@@ -1514,6 +1517,36 @@
   RR.Match = Match;
   var M = Match.prototype;
 
+  // ---------------------------------------------------------------- dynamic camera
+  // Frames every living frog with headroom, zooms in (up to CAM_MAX) when they are close together, never shows
+  // anything outside the arena, and eases smoothly. {x, y} is the view centre in 640x360 buffer pixels, z the zoom.
+  var CAM_MAX = 1.8, PAD_X = 84, PAD_Y = 64;
+  RR.cameraTarget = function (world, out) {
+    var i, p, n = 0, x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, z;
+    out = out || {};
+    for (i = 0; i < world.players.length; i++) {
+      p = world.players[i];
+      if (p.dead) continue;
+      n++; x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x + p.w); y0 = Math.min(y0, p.y + RR.OY); y1 = Math.max(y1, p.y + p.h + RR.OY);
+    }
+    if (!n) { out.x = RR.W / 2; out.y = RR.H / 2; out.z = 1; return out; }
+    z = Math.min(RR.W / (x1 - x0 + PAD_X * 2), RR.H / (y1 - y0 + PAD_Y * 2));
+    out.z = Math.max(1, Math.min(CAM_MAX, z)); out.x = (x0 + x1) / 2; out.y = (y0 + y1) / 2 - 8;
+    return RR.clampCam(out);
+  };
+  RR.clampCam = function (c) {
+    var vw = RR.W / c.z, vh = RR.H / c.z;
+    c.x = RR.clamp(c.x, vw / 2, RR.W - vw / 2); c.y = RR.clamp(c.y, vh / 2, RR.H - vh / 2);
+    return c;
+  };
+  M.updateCamera = function (snap) {
+    var c = this.cam, t = this.camT || (this.camT = {}), on = this.cfg.camera !== false && !(RR.settings && RR.settings.camera === false);
+    if (!on || this.state === 'countdown') { t.x = RR.W / 2; t.y = RR.H / 2; t.z = 1; } else RR.cameraTarget(this.world, t);
+    if (snap) { c.x = t.x; c.y = t.y; c.z = t.z; }
+    else { c.z += (t.z - c.z) * 0.05; c.x += (t.x - c.x) * 0.09; c.y += (t.y - c.y) * 0.09; }
+    RR.clampCam(c);
+  };
+
   M.startRound = function () {
     var cfg = this.cfg, level, w, i, p, off, sp;
     level = RR.levelById(this.arenaOrder[this.round % this.arenaOrder.length]);
@@ -1532,6 +1565,7 @@
     }
     w.frozen = true;
     this.state = 'countdown'; this.timer = 100; this.roundTicks = 0; this.roundWinner = -1;
+    this.cam = { x: RR.W / 2, y: RR.H / 2, z: 1 };
     w.sfx('count');
   };
 
@@ -1584,6 +1618,7 @@
       }
     }
     w.update();
+    this.updateCamera();
   };
 
   M.timeLeft = function () {
@@ -2100,7 +2135,7 @@
 (function (root) {
   'use strict';
   var RR = root.RR, T = RR.TILE, COLS = RR.COLS, ROWS = RR.ROWS, TL = RR.TILES;
-  var bg = null, tiles = null, cacheWorld = null, cacheVer = -1, dyn = null, menuCache = null;
+  var bg = null, tiles = null, cacheWorld = null, cacheVer = -1, dyn = null, menuCache = null, wbuf = null;
 
   function mk(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
 
@@ -2175,7 +2210,9 @@
   var R = RR.render = {
     invalidate: function () { cacheWorld = null; cacheVer = -1; },
 
-    world: function (ctx, match) {
+    // The arena is drawn into its own buffer; main.js shows the camera's part of it, and the HUD is drawn on top unzoomed.
+    world: function (out, match) {
+      var ctx = (wbuf = wbuf || mk(RR.W, RR.H)).getContext('2d');
       var w = match.world, th = RR.THEMES[w.level.theme] || RR.THEMES.lab, liq = th.liquid || ['#ffc040', '#e8401a'], i, n, cx, cy, x, y, p, it, s, tt, m, sx = 0, sy = 0, k, a, showTag;
       if (cacheWorld !== w || cacheVer !== w.gridVersion) rebuild(w);
       if (w.shake > 0 && RR.settings.shake) { sx = Math.round((Math.random() - 0.5) * w.shake * 1.6); sy = Math.round((Math.random() - 0.5) * w.shake * 1.6); }
@@ -2263,7 +2300,9 @@
       }
       ctx.restore();
       if (w.flash > 0) { ctx.fillStyle = 'rgba(255,255,255,' + (w.flash * 0.09) + ')'; ctx.fillRect(0, 0, RR.W, RR.H); }
-      R.hud(ctx, match);
+      RR.view = { src: wbuf, cam: match.cam || { x: RR.W / 2, y: RR.H / 2, z: 1 } };
+      out.clearRect(0, 0, RR.W, RR.H);
+      R.hud(out, match);
     },
 
     hud: function (ctx, match) {
@@ -2600,7 +2639,7 @@
     function tog(k, label) { var f = function () { s()[k] = !s()[k]; applySettings(); }; return { label: label, value: function () { return onoff(s()[k]); }, left: f, right: f }; }
     var RES = ['AUTO', '720P', '1080P'];
     function res(d) { return function () { s().resolution = RES[wrap(RES.indexOf(s().resolution) + d, 3)]; applySettings(); }; }
-    return [vol('master', 'MASTER VOLUME'), vol('music', 'MUSIC VOLUME'), vol('sfx', 'SOUND EFFECTS'), tog('shake', 'SCREEN SHAKE'), tog('vibration', 'VIBRATION'),
+    return [vol('master', 'MASTER VOLUME'), vol('music', 'MUSIC VOLUME'), vol('sfx', 'SOUND EFFECTS'), tog('shake', 'SCREEN SHAKE'), tog('camera', 'DYNAMIC CAMERA'), tog('vibration', 'VIBRATION'),
       tog('fullscreen', 'FULLSCREEN'), tog('perfMode', 'PERFORMANCE MODE'),
       { label: 'RESOLUTION', value: function () { return s().resolution; }, left: res(-1), right: res(1) },
       { label: 'TV SAFE AREA', value: function () { return s().safeArea + '%'; }, left: function () { s().safeArea = Math.max(0, s().safeArea - 1); applySettings(); }, right: function () { s().safeArea = Math.min(10, s().safeArea + 1); applySettings(); } },
@@ -2905,13 +2944,15 @@
   };
 
   function blit() {
-    var cw = canvas.width, ch = canvas.height, safe = RR.settings.safeArea / 100, sc, dw, dh;
+    var cw = canvas.width, ch = canvas.height, safe = RR.settings.safeArea / 100, sc, dw, dh, ox, oy, v = RR.view, vw, vh;
     sc = Math.min(cw * (1 - 2 * safe) / RR.W, ch * (1 - 2 * safe) / RR.H);
     if (sc >= 1 && sc - Math.floor(sc) < 0.12) sc = Math.floor(sc);   // pixel-perfect integer scale when close
-    dw = Math.round(RR.W * sc); dh = Math.round(RR.H * sc);
+    dw = Math.round(RR.W * sc); dh = Math.round(RR.H * sc); ox = Math.round((cw - dw) / 2); oy = Math.round((ch - dh) / 2);
     dctx.fillStyle = '#000000'; dctx.fillRect(0, 0, cw, ch);
     dctx.imageSmoothingEnabled = false; dctx.msImageSmoothingEnabled = false; dctx.webkitImageSmoothingEnabled = false;
-    dctx.drawImage(buf, Math.round((cw - dw) / 2), Math.round((ch - dh) / 2), dw, dh);
+    // in a match: the camera's view of the arena, scaled straight to the screen (sharper than zooming the small buffer)
+    if (v) { vw = RR.W / v.cam.z; vh = RR.H / v.cam.z; dctx.drawImage(v.src, v.cam.x - vw / 2, v.cam.y - vh / 2, vw, vh, ox, oy, dw, dh); }
+    dctx.drawImage(buf, ox, oy, dw, dh);
   }
 
   function overlay() {
@@ -2933,6 +2974,7 @@
     while (acc >= STEP - 0.01 && steps < 5) { RR.input.poll(); RR.ui.update(); acc -= STEP; steps++; }
     if (steps === 5) acc = 0;
     t1 = now();
+    RR.view = null;
     RR.ui.draw(bctx);
     if (RR.settings.showFps) overlay();
     blit();
