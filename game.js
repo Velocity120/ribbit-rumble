@@ -1,11 +1,11 @@
-/* Ribbit Rumble v1.3.1 - production bundle (17 modules). Original code and assets. */
+/* Ribbit Rumble v1.4.0 - production bundle (17 modules). Original code and assets. */
 
 /* ---- src/core.js ---- */
 /* RIBBIT RUMBLE - core: namespace, constants, utils, storage, settings */
 (function (root) {
   'use strict';
   var RR = root.RR = root.RR || {};
-  RR.VERSION = '1.3.1';
+  RR.VERSION = '1.4.0';
   RR.W = 640; RR.H = 360;            // internal resolution (16:9)
   RR.TILE = 16; RR.COLS = 40; RR.ROWS = 22;
   RR.OY = 4;                          // vertical offset of the playfield on screen
@@ -1075,6 +1075,7 @@
       x: 0, y: 0, w: 10, h: STAND_H, vx: 0, vy: 0, face: 1, ground: false, gtile: 0, plat: null, drop: 0,
       coyote: 0, jumpBuf: 0, airJumps: 1, jumping: false, crouch: false, slide: 0, stun: 0, rag: false, ragT: 0, dead: false, deadT: 0, held: null,
       inp: RR.blankInput(), prev: RR.blankInput(), aimUp: false, croakT: 0, swingT: 0, fireT: 0, throwT: 0, landT: 0,
+      fx: { squash: 0, stretch: 0, flip: 0, spawn: 24, turn: 0, hatV: 0, hatY: 0 },   // animation only (read by the renderer, never by the rules)
       rot: 0, teleCd: 0, anim: 0, tongue: null, cause: '',
       glide: false, carry: null, carriedBy: null, thrownT: 0, thrownBy: null, lastHitBy: null, lastHitT: -999,
       armor: { head: false, body: false }, armorT: 0, burn: 0, burnBy: null, netted: false, hatOff: false, dummy: !!cfg.dummy,
@@ -1092,15 +1093,31 @@
     if (p.carriedBy) { p.carriedBy.carry = null; p.carriedBy = null; }
     if (p.carry) { p.carry.carriedBy = null; p.carry = null; }
     p.burn = 0; p.netted = false; p.hatOff = false; p.thrownT = 0; p.armor = { head: false, body: false };
+    p.fx = { squash: 0, stretch: 0, flip: 0, spawn: 24, turn: 0, hatV: 0, hatY: 0 };
     this.placePlayer(p, sp);
   };
   W.aliveCount = function () { var n = 0, i; for (i = 0; i < this.players.length; i++) if (!this.players[i].dead) n++; return n; };
 
   function setHeight(p, h) { p.y += p.h - h; p.h = h; }
 
+  // animation timers: squash on landing, stretch on take-off, the double-jump flip, a springy hat. Visual only.
+  W.animFx = function (p) {
+    var f = p.fx;
+    if (!f) f = p.fx = { squash: 0, stretch: 0, flip: 0, spawn: 0, turn: 0, hatV: 0, hatY: 0 };
+    if (f.squash > 0) f.squash = Math.max(0, f.squash - 0.12);
+    if (f.stretch > 0) f.stretch = Math.max(0, f.stretch - 0.09);
+    if (f.flip > 0) { f.flip = Math.max(0, f.flip - 1 / 22); if (p.ground) f.flip = 0; }
+    if (f.spawn > 0) f.spawn--;
+    if (f.turn > 0) f.turn--;
+    // the hat is on a spring: it lags behind the head and wobbles back
+    f.hatV += (-f.hatY) * 0.3 - f.hatV * 0.25 + (p.ground ? 0 : p.vy * 0.03);
+    f.hatY = Math.max(-3, Math.min(4, f.hatY + f.hatV));
+  };
+
   W.updatePlayer = function (p) {
     var raw = p.inp, inp = raw, prev = p.prev, self = this, i, o;
     p.anim++;
+    this.animFx(p);
     if (p.croakT > 0) p.croakT--;
     if (p.fireT > 0) p.fireT--;
     if (p.throwT > 0) p.throwT--;
@@ -1155,7 +1172,13 @@
       if (p.stun === 0 && !p.rag) { p.rot = 0; p.netted = false; }
     }
     // holding strafe locks the facing direction
-    if (!stunned && p.slide <= 0 && !inp.strafe && Math.abs(inp.mx) > 0.3) p.face = inp.mx > 0 ? 1 : -1;
+    if (!stunned && p.slide <= 0 && !inp.strafe && Math.abs(inp.mx) > 0.3) {
+      if ((inp.mx > 0 ? 1 : -1) !== p.face && p.ground && Math.abs(p.vx) > 1.4) {
+        p.fx.turn = 7;
+        for (i = 0; i < 3; i++) this.addPart(p.x + p.w / 2 - p.face * 3, p.y + p.h - 1, p.vx * 0.15 + (this.rand() - 0.5) * 0.6, -0.2 - this.rand() * 0.4, 12, '#e8e8e8', 2, 0);
+      }
+      p.face = inp.mx > 0 ? 1 : -1;
+    }
     p.aimUp = inp.my < -0.6 && !p.crouch;
 
     // crouch & slide
@@ -1191,13 +1214,14 @@
     if (jumpP && onThin && (inp.my > 0.5 || inp.crouch)) {
       p.drop = 10; p.jumpBuf = 0; p.coyote = 0; p.ground = false;
     } else if (p.jumpBuf > 0 && p.coyote > 0 && !stunned) {
-      p.vy = -JUMP; p.jumpBuf = 0; p.coyote = 0; p.jumping = true; p.ground = false; p.slide = 0;
+      p.vy = -JUMP; p.jumpBuf = 0; p.coyote = 0; p.jumping = true; p.ground = false; p.slide = 0; p.fx.stretch = 1; p.fx.squash = 0; p.fx.hatV = 1.2;
       this.sfx('jump', p.x);
       this.burst(p.x + p.w / 2, p.y + p.h, 3, { color: '#f0f0f0', speed: 1, life: 12, grav: 0, size: 2 });
     } else if (jumpP && !p.ground && p.airJumps > 0 && !stunned && !p.carriedBy && !this.frozen &&
         !(p.vy > 0 && !this.boxFree(p.x, p.y + p.h, p.w, 10))) {
       // double jump: one extra jump in the air (a press just above the floor stays a buffered ground jump)
-      p.airJumps--; p.vy = -JUMP * 0.9; p.jumpBuf = 0; p.jumping = true; p.slide = 0; p.landT = 0;
+      p.airJumps--; p.vy = -JUMP * 0.9; p.jumpBuf = 0; p.jumping = true; p.slide = 0; p.landT = 0; p.fx.flip = 1; p.fx.stretch = 0.7; p.fx.hatV = 1.5;
+      for (i = 0; i < 8; i++) { o = i / 8 * Math.PI * 2; this.addPart(p.x + p.w / 2 + Math.cos(o) * 4, p.y + p.h + Math.sin(o) * 2, Math.cos(o) * 1.4, Math.sin(o) * 0.5, 12, '#ffffff', 1, 0, 3); }
       this.sfx('jump2', p.x);
       this.burst(p.x + p.w / 2, p.y + p.h, 6, { color: '#ffffff', speed: 1.6, life: 14, grav: 0, size: 2 });
     }
@@ -1221,12 +1245,13 @@
     var hy = this.moveY(p, clamp(p.vy, -11, MAXFALL));
     if (hy > 0) {
       p.ground = true; p.vy = 0;
+      if (!wasGround && vyBefore > 1.5) { p.fx.squash = Math.min(1, vyBefore / 8); p.fx.stretch = 0; p.fx.flip = 0; p.fx.hatV = -vyBefore * 0.25; }
       if (!wasGround && vyBefore > 3) {
         p.landT = 7; this.sfx('land', p.x);
         this.burst(p.x + p.w / 2, p.y + p.h, 4, { color: '#f0f0f0', speed: 1.2, life: 12, grav: 0, size: 2 });
       }
       if (p.gtile === FALLP) this.touchFalling(p);
-      if (this.springUnder(p) >= 0) { p.vy = -SPRINGV; p.ground = false; p.jumping = false; p.coyote = 0; p.jumpBuf = 0; p.airJumps = 1; }
+      if (this.springUnder(p) >= 0) { p.vy = -SPRINGV; p.ground = false; p.jumping = false; p.coyote = 0; p.jumpBuf = 0; p.airJumps = 1; p.fx.stretch = 1; p.fx.squash = 0; p.fx.hatV = 2; }
     } else { p.ground = false; if (hy < 0) p.vy = 0; p.stats.air++; }
     if (p.carry) { if (p.carry.carriedBy !== p) p.carry = null; else this.placeCarried(p); }
 
@@ -2934,20 +2959,38 @@
   // o: { dir, color, skin, hat, pose:'idle|run|jump|fall|crouch|slide|dead|stun', t, croak (0..1), rot, aimUp, item, swing (0..1), fire, tongue:{dx,dy} }
   RR.drawFrog = function (ctx, cx, feetY, o) {
     var c = RR.COLORS[o.color % RR.COLORS.length], t = o.t || 0, pose = o.pose || 'idle';
-    var bw = 12, bh = 9, lift = 0, legA = 0, legB = 0, top, eyeY, blink, sac, i, ang, d;
+    var bw = 12, bh = 9, lift = 0, legA = 0, legB = 0, top, eyeY, blink, sac, i, ang, d, ph, look = 0, sq, st;
+    sac = o.croak || 0;
     var air = pose === 'jump' || pose === 'fall' || pose === 'glide', kick = pose === 'glide' ? ((Math.floor(t / 3) % 2) ? 1 : -1) : 0;
     if (pose === 'crouch' || pose === 'slide') { bw = 14; bh = 6; }
     else if (pose === 'jump') { bw = 11; bh = 10; lift = 1; }
+    else if (pose === 'fall') { bw = 12; bh = 9; lift = 1; }
     else if (pose === 'glide') { bw = 13; bh = 8; lift = 1; }
     else if (pose === 'land') { bw = 14; bh = 7; }
-    else if (pose === 'run') { legA = (Math.floor(t / 5) % 2) ? 2 : -1; legB = -legA; lift = (Math.floor(t / 5) % 2); }
-    else if (pose === 'idle') { bh = 9 + ((Math.floor(t / 28) % 2) ? 0 : 0); }
+    else if (pose === 'run') {
+      // four-frame hop-run: push off, stretch, tuck, land
+      ph = Math.floor(t / 4) % 4;
+      legA = [2, 1, -1, 0][ph]; legB = [-1, 0, 2, 1][ph]; lift = [0, 1, 1, 0][ph];
+      if (ph === 1) { bw = 11; bh = 10; } else if (ph === 3) { bw = 13; bh = 8; }
+    } else if (pose === 'idle') {
+      // slow breathing, and every few seconds a glance behind
+      if ((t % 90) < 45) { bw = 12; bh = 9; } else { bw = 13; bh = 8; }
+      ph = Math.floor(t / 150) % 5; look = ph === 2 ? -1 : (ph === 4 ? 1 : 0);
+    }
+    // squash (landing) / stretch (take-off) from the frog's animation timers, in whole pixels so the art stays crisp
+    sq = Math.round((o.squash || 0) * 4); st = Math.round((o.stretch || 0) * 3);
+    if (sq) { bw += sq; bh = Math.max(5, bh - Math.ceil(sq * 0.75)); lift = 0; }
+    else if (st) { bw = Math.max(9, bw - st); bh += st; }
     ctx.save();
     ctx.translate(Math.round(cx), Math.round(feetY));
+    if (o.pop) { ctx.translate(0, -1); ctx.scale(o.pop, o.pop); }
     if (o.rot) { ctx.translate(0, -6); ctx.rotate(o.rot); ctx.translate(0, 6); }
     ctx.scale(o.dir < 0 ? -1 : 1, 1);
+    if (o.flip) { ctx.translate(0, -8); ctx.rotate(o.flip * Math.PI * 2); ctx.translate(0, 8); }
     if (pose === 'slide') { ctx.translate(0, -1); ctx.rotate(-0.22); }
-    var hw = bw / 2;
+    if (o.skid) { ctx.translate(1, 0); ctx.rotate(0.16); }
+    var hw = Math.floor(bw / 2);
+    if (sac > 0.4) lift += 1;
     top = -2 - bh - lift; eyeY = top - 3;
     // tongue (grab animation), drawn behind the body
     if (o.tongue) { ctx.fillStyle = '#ff6a8a'; d = o.tongue; ctx.fillRect(5, top + 4, Math.max(2, Math.abs(d.dx) - 4), 2); ctx.fillRect(4 + Math.max(2, Math.abs(d.dx) - 4), top + 3, 3, 4); }
@@ -2975,7 +3018,6 @@
     // bark vest
     if (o.vest) { ctx.fillStyle = '#5a3a1a'; ctx.fillRect(-hw, top + 2, bw, bh - 3); ctx.fillStyle = '#8a5a2a'; ctx.fillRect(-hw + 1, top + 3, bw - 2, bh - 5); ctx.fillStyle = '#a8763e'; ctx.fillRect(-hw + 1, top + 3, bw - 2, 1); ctx.fillStyle = '#5a3a1a'; ctx.fillRect(-1, top + 3, 1, bh - 5); }
     // croak sac
-    sac = o.croak || 0;
     if (sac > 0) { i = Math.round(2 + sac * 4); ctx.fillStyle = OL; ctx.fillRect(2, top + 4, i + 3, i + 2); ctx.fillStyle = c.light; ctx.fillRect(3, top + 5, i + 1, i); ctx.fillStyle = '#ffffff'; ctx.fillRect(3 + i - 1, top + 5, 1, 1); }
     // eyes
     blink = (pose !== 'dead' && pose !== 'stun' && (t % 170) < 6);
@@ -2987,25 +3029,37 @@
     } else if (blink) { ctx.fillStyle = c.dark; ctx.fillRect(-4, eyeY + 2, 3, 1); ctx.fillRect(2, eyeY + 2, 4, 1); }
     else {
       ctx.fillStyle = '#ffffff'; ctx.fillRect(-4, eyeY, 3, 3); ctx.fillRect(2, eyeY, 4, 3);
-      ctx.fillStyle = OL; i = o.aimUp ? 0 : 1; ctx.fillRect(-2, eyeY + i, 1, 2); ctx.fillRect(4, eyeY + i, 2, 2);
+      ctx.fillStyle = OL; i = o.aimUp ? 0 : (pose === 'fall' ? 0 : 1);
+      if (look < 0) { ctx.fillRect(-4, eyeY + i, 1, 2); ctx.fillRect(2, eyeY + i, 2, 2); } else { ctx.fillRect(-2, eyeY + i, 1, 2); ctx.fillRect(4, eyeY + i, 2, 2); }
     }
     // mouth
     ctx.fillStyle = OL;
     if (sac > 0 || pose === 'dead') { ctx.fillRect(2, top + 4, 4, 2); ctx.fillStyle = '#ff5a7a'; ctx.fillRect(3, top + 5, 2, 1); }
     else ctx.fillRect(1, top + 4, hw - 1, 1);
+    if (pose === 'idle' && sac <= 0 && (t % 24) < 12) { ctx.fillStyle = c.light; ctx.fillRect(2, top + 5, 3, 1); }
     // hat (or the shell helmet, which sits on top of everything)
-    if (o.helmet) { ctx.save(); ctx.translate(1, eyeY); rects(ctx, HELMET, true); ctx.restore(); }
-    else if (o.hat && hatRects(o.hat)) { ctx.save(); ctx.translate(1, eyeY); rects(ctx, hatRects(o.hat), hatOutline(o.hat)); ctx.restore(); }
+    i = Math.max(-1, Math.round(o.hatY || 0));
+    if (o.helmet) { ctx.save(); ctx.translate(1, eyeY - Math.min(i, 1)); rects(ctx, HELMET, true); ctx.restore(); }
+    else if (o.hat && hatRects(o.hat)) { ctx.save(); ctx.translate(1, eyeY - i); if (i > 1) ctx.rotate(-0.08 * (i - 1)); rects(ctx, hatRects(o.hat), hatOutline(o.hat)); ctx.restore(); }
     // arm + weapon
     if (o.item) {
-      ctx.save(); ctx.translate(5 + (o.fire ? -1 : 0), top + 5);
-      if (o.item.kind === 'melee') { ang = o.swing > 0 ? RR.lerp(-0.7, 2.0, 1 - o.swing) : 0.35; ctx.rotate(ang); }
-      else if (o.aimUp) ctx.rotate(-Math.PI / 2);
+      d = o.recoil || 0;
+      ctx.save(); ctx.translate(5 - Math.round(d * 3), top + 5 + (pose === 'run' && ph === 1 ? -1 : 0));
+      if (o.item.kind === 'melee') { ang = o.swing > 0 ? RR.lerp(-0.7, 2.0, 1 - o.swing) : 0.35 + (pose === 'idle' ? Math.sin(t * 0.07) * 0.06 : 0); ctx.rotate(ang); }
+      else if (o.aimUp) ctx.rotate(-Math.PI / 2 + d * 0.3);
+      else if (d > 0) ctx.rotate(-d * 0.35);
       rects(ctx, o.item.art, true);
+      if (o.flash && o.item.kind !== 'melee') muzzle(ctx, o.item, o.flash);
       ctx.restore();
       ctx.fillStyle = OL; ctx.fillRect(2, top + 4, 5, 4); ctx.fillStyle = c.dark; ctx.fillRect(3, top + 5, 3, 2);
     } else if (o.carrying) { ctx.fillStyle = OL; ctx.fillRect(-5, top - 5, 4, 7); ctx.fillRect(2, top - 5, 4, 7); ctx.fillStyle = c.dark; ctx.fillRect(-4, top - 4, 2, 5); ctx.fillRect(3, top - 4, 2, 5); }
-    else if (pose === 'fall' || pose === 'jump') { ctx.fillStyle = c.dark; ctx.fillRect(hw - 2, top + 2, 2, 2); }
+    else if (pose === 'fall') {
+      // falling: both arms up, flapping
+      i = (Math.floor(t / 4) % 2);
+      ctx.fillStyle = OL; ctx.fillRect(-hw - 2, top - 3 + i, 4, 5); ctx.fillRect(hw - 2, top - 3 + (1 - i), 4, 5);
+      ctx.fillStyle = c.dark; ctx.fillRect(-hw - 1, top - 2 + i, 2, 3); ctx.fillRect(hw - 1, top - 2 + (1 - i), 2, 3);
+    }
+    else if (pose === 'jump') { ctx.fillStyle = c.dark; ctx.fillRect(hw - 2, top + 2, 2, 2); }
     else if (o.throwing) { ctx.fillStyle = OL; ctx.fillRect(4, top + 2, 6, 4); ctx.fillStyle = c.dark; ctx.fillRect(5, top + 3, 4, 2); }
     // charred by fire
     if (o.charred) { ctx.globalAlpha = 0.55; ctx.fillStyle = '#20140c'; ctx.fillRect(-hw - 1, eyeY - 1, bw + 2, -eyeY + 2); ctx.globalAlpha = 1; }
@@ -3017,6 +3071,19 @@
     }
     ctx.restore();
   };
+  // muzzle flash at the tip of a held gun (f: 1 = just fired .. 0)
+  function muzzle(ctx, def, f) {
+    var tip = def._tip, i, r, s;
+    if (!tip) {
+      tip = { x: -99, y0: 99, y1: -99 };
+      for (i = 0; i < def.art.length; i++) { r = def.art[i]; if (r[0] + r[2] > tip.x) tip.x = r[0] + r[2]; }
+      for (i = 0; i < def.art.length; i++) { r = def.art[i]; if (r[0] + r[2] >= tip.x - 2) { tip.y0 = Math.min(tip.y0, r[1]); tip.y1 = Math.max(tip.y1, r[1] + r[3]); } }
+      def._tip = tip;
+    }
+    s = Math.round(2 + f * 4); r = Math.round((tip.y0 + tip.y1) / 2);
+    ctx.fillStyle = '#ff9a2a'; ctx.fillRect(tip.x + 1, r - Math.floor(s / 2), s + 1, s);
+    ctx.fillStyle = '#fff6a0'; ctx.fillRect(tip.x + 1, r - 1, s, 2); ctx.fillRect(tip.x + 1 + Math.floor(s / 2), r - Math.floor(s / 2) - 1, 1, s + 2);
+  }
   var HELMET = [[-6, -4, 13, 5, '#7a8a5a'], [-5, -6, 11, 2, '#9aaa6a'], [-7, 0, 15, 2, '#4a5a3a'], [-3, -5, 2, 2, '#c8d89a'], [2, -3, 1, 1, '#4a5a3a'], [-1, -2, 1, 1, '#4a5a3a']];
   function hatRects(h) { return typeof h === 'number' ? HATS[h] : (h && h.rects ? h.rects : null); }
   function hatOutline(h) { return typeof h === 'number' ? (h !== 3 && h !== 6 && h !== 15) : true; }
@@ -3234,8 +3301,11 @@
   }
 
   function drawPlayer(ctx, w, p, showTag) {
-    var c = RR.COLORS[p.color % RR.COLORS.length], cx = p.x + p.w / 2, fy = p.y + p.h, it = p.held;
-    RR.drawFrog(ctx, cx, fy, { dir: p.face, color: p.color, skin: p.skin, hat: p.hatOff ? 0 : p.hat, pose: pose(p), t: p.anim + p.idx * 37,
+    var c = RR.COLORS[p.color % RR.COLORS.length], cx = p.x + p.w / 2, fy = p.y + p.h, it = p.held, f = p.fx || {}, pop = 0, k;
+    // pop in when a round starts: grow from nothing, overshoot, settle
+    if (f.spawn > 0 && !p.dead) { k = 24 - f.spawn; pop = k < 8 ? Math.max(0.05, k / 8) : 1 + Math.sin((k - 8) / 16 * Math.PI * 2) * 0.14 * (f.spawn / 16); }
+    RR.drawFrog(ctx, cx, fy, { squash: p.dead ? 0 : f.squash, stretch: p.dead ? 0 : f.stretch, flip: p.dead ? 0 : f.flip, hatY: f.hatY, pop: pop, skid: f.turn > 0 && p.ground,
+      recoil: p.fireT > 0 ? p.fireT / 6 : 0, flash: p.fireT >= 3 ? (p.fireT - 2) / 4 : 0, dir: p.face, color: p.color, skin: p.skin, hat: p.hatOff ? 0 : p.hat, pose: pose(p), t: p.anim + p.idx * 37,
       croak: p.croakT > 0 ? Math.sin((p.croakT / 28) * Math.PI) : 0, rot: (p.dead || p.stun > 0 || p.rag || p.carriedBy) ? p.rot : 0, aimUp: p.aimUp,
       item: it ? it.def : null, swing: p.swingT / 10, fire: p.fireT > 2, throwing: p.throwT > 0, carrying: !!p.carry,
       helmet: p.armor && p.armor.head, vest: p.armor && p.armor.body, netted: p.netted, charred: p.dead && p.cause === 'fire',
@@ -3243,7 +3313,7 @@
     if (p.armorT > 8 && (p.armorT & 2)) { ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.fillRect(Math.round(p.x) - 1, Math.round(p.y) - 6, p.w + 2, p.h + 6); }
     if (it && it.fuse > 0 && (it.fuse % 10) < 5) { ctx.fillStyle = '#ff3030'; ctx.fillRect(Math.round(cx + p.face * 6) - 1, Math.round(p.y - 2), 3, 3); }
     if (it && it.charge > 0) { RR.disc(ctx, cx + p.face * 14, p.y + 6, 2 + (22 - it.charge) / 5, '#ff7ad0'); }
-    if (p.croakT > 0 && !p.dead) RR.text(ctx, (p.idx % 2) ? 'CROAK!' : 'RIBBIT!', cx, p.y - 16 - (28 - p.croakT) / 4, 1, '#ffffff', 0.5, '#141a24');
+    if (p.croakT > 0 && !p.dead) { k = RR.settings.croakSound === 'ribbit' ? ((p.idx % 2) ? 'CROAK!' : 'RIBBIT!') : 'QUACK!'; RR.text(ctx, k, cx + (p.croakT > 22 ? ((p.croakT & 1) ? 1 : -1) : 0), p.y - 16 - (28 - p.croakT) / 4, p.croakT > 24 ? 2 : 1, '#ffffff', 0.5, '#141a24'); }
     if (p.stun > 0 && !p.dead) { var a = p.anim * 0.3; ctx.fillStyle = '#ffe98a'; ctx.fillRect(Math.round(cx + Math.cos(a) * 7), Math.round(p.y - 5 + Math.sin(a) * 2), 2, 2); ctx.fillRect(Math.round(cx - Math.cos(a) * 7), Math.round(p.y - 5 - Math.sin(a) * 2), 2, 2); }
     if (showTag && !p.dead) {
       RR.text(ctx, p.name, cx, p.y - 19, 1, c.light, 0.5, '#141a24');
@@ -3251,6 +3321,24 @@
       ctx.fillStyle = c.body; ctx.fillRect(Math.round(cx) - 2, Math.round(p.y) - 12, 5, 2); ctx.fillRect(Math.round(cx) - 1, Math.round(p.y) - 10, 3, 1);
     }
     if (!p.dead && p.y + p.h < -2) { ctx.fillStyle = c.body; ctx.fillRect(Math.round(cx) - 3, 2, 7, 2); ctx.fillRect(Math.round(cx) - 2, 0, 5, 2); ctx.fillRect(Math.round(cx) - 1, -2, 3, 2); }
+  }
+
+  // drifting ambient life per arena theme: snow, embers, fireflies, rain, twinkling stars, dust. Stateless (from the tick)
+  var AMB = { ice: 'snow', volcano: 'ember', jungle: 'fly', sewer: 'drip', space: 'star', rooftops: 'rain', castle: 'fly', market: 'dust', desert: 'dust', factory: 'dust', lab: 'dust' };
+  function ambient(ctx, theme, t) {
+    var kind = AMB[theme], j, h, x, y, a, n;
+    if (!kind || RR.settings.perfMode) return;
+    n = kind === 'rain' ? 40 : 26;
+    for (j = 0; j < n; j++) {
+      h = RR.hash2(j, 911); a = RR.hash2(j, 37);
+      if (kind === 'snow') { x = (h * RR.W + Math.sin(t * 0.02 + j) * 10 + t * 0.15) % RR.W; y = (a * RR.H + t * (0.35 + h * 0.4)) % RR.H; ctx.fillStyle = 'rgba(240,248,255,0.8)'; ctx.fillRect(Math.round(x), Math.round(y), a < 0.4 ? 2 : 1, a < 0.4 ? 2 : 1); }
+      else if (kind === 'ember') { x = (h * RR.W + Math.sin(t * 0.03 + j * 2) * 8) % RR.W; y = RR.H - ((a * RR.H + t * (0.4 + h * 0.5)) % RR.H); ctx.fillStyle = ((t + j * 7) & 8) ? '#ffd24a' : '#ff6a1c'; ctx.globalAlpha = Math.min(1, y / RR.H + 0.2); ctx.fillRect(Math.round(x), Math.round(y), 1, 1); ctx.globalAlpha = 1; }
+      else if (kind === 'fly') { x = h * RR.W + Math.sin(t * 0.013 + j * 3.1) * 26; y = 60 + a * 240 + Math.sin(t * 0.021 + j) * 14; ctx.globalAlpha = Math.max(0, Math.sin(t * 0.04 + j * 1.9)); ctx.fillStyle = '#eaff7a'; ctx.fillRect(Math.round(x), Math.round(y), 2, 2); ctx.globalAlpha = 1; }
+      else if (kind === 'drip') { x = Math.round(h * RR.W); y = ((t * (1.2 + a)) + a * 900) % 420 - 60; if (y > 0) { ctx.fillStyle = 'rgba(157,255,90,0.55)'; ctx.fillRect(x, Math.round(y), 1, 3); } }
+      else if (kind === 'star') { a = Math.sin(t * 0.05 + j * 2.7); if (a > 0.6) { x = Math.round(h * RR.W); y = Math.round(RR.hash2(j, 5) * 260); ctx.fillStyle = '#ffffff'; ctx.fillRect(x - 1, y, 3, 1); ctx.fillRect(x, y - 1, 1, 3); } }
+      else if (kind === 'rain') { x = (h * (RR.W + 120) - t * 2.2 + 2000) % (RR.W + 120) - 60; y = (a * RR.H + t * 6.5) % RR.H; ctx.fillStyle = 'rgba(170,190,255,0.35)'; ctx.fillRect(Math.round(x), Math.round(y), 1, 6); ctx.fillRect(Math.round(x) - 1, Math.round(y) + 5, 1, 3); }
+      else { x = (h * RR.W + t * (0.08 + a * 0.1) + Math.sin(t * 0.01 + j) * 12) % RR.W; y = a * RR.H + Math.sin(t * 0.017 + j * 2) * 10; ctx.fillStyle = 'rgba(255,240,210,0.35)'; ctx.fillRect(Math.round(x), Math.round(y), 1, 1); }
+    }
   }
 
   function drawProj(ctx, pr) {
@@ -3297,6 +3385,7 @@
         x = RR.W - ((w.tick * 7) % (RR.W + 200)); ctx.fillStyle = '#5a3020'; ctx.fillRect(x, 150, 6, 210); ctx.fillRect(x - 10, 150, 26, 4);
         ctx.fillStyle = '#3a2018'; ctx.fillRect(0, 322, RR.W, 3); ctx.fillStyle = '#20100c'; for (i = 0; i < 6; i++) { RR.disc(ctx, 40 + i * 44 + (i > 2 ? 180 : 0) + (i > 4 ? 160 : 0), 314, 7, '#20100c'); }
       }
+      ambient(ctx, w.level.theme, w.tick);
       ctx.save(); ctx.translate(sx, RR.OY + sy);
       ctx.drawImage(tiles, 0, 0);
       // springs, item boxes, doors
@@ -3317,6 +3406,12 @@
         if (w.tile(cx, cy - 1) !== TL.LAVA) {
           ctx.fillStyle = liq[1]; ctx.fillRect(x, y + 5, T, T - 5); ctx.fillStyle = liq[0];
           for (k = 0; k < 4; k++) ctx.fillRect(x + k * 4, y + 3 + Math.round(Math.sin((w.tick * 0.08) + (x + k * 4) * 0.2) * 1.5), 4, 3);
+          // a bubble swells up and pops now and then
+          k = (w.tick + cx * 29) % 48;
+          if (RR.hash2(cx, Math.floor((w.tick + cx * 29) / 48)) < 0.45) {
+            if (k < 30) { a = Math.floor(k / 10); ctx.fillStyle = liq[0]; ctx.fillRect(x + 6 - a, y + 2 - a, 3 + a * 2, 2 + a); ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.fillRect(x + 6 - a, y + 2 - a, 1, 1); }
+            else if (k < 38) { a = k - 30; ctx.fillStyle = liq[0]; ctx.fillRect(x + 6 - a, y - a / 2, 1, 1); ctx.fillRect(x + 9 + a, y - a / 2, 1, 1); ctx.fillRect(x + 7, y - 2 - a, 1, 1); }
+          }
         } else { ctx.fillStyle = liq[1]; ctx.fillRect(x, y, T, T); if (RR.hash2(cx, cy + Math.floor(w.tick / 30)) < 0.2) { ctx.fillStyle = liq[0]; ctx.fillRect(x + 6, y + 6, 3, 2); } }
       }
       for (i = 0; i < dyn.conv.length; i += 2) {
@@ -3342,6 +3437,11 @@
       for (i = 0; i < w.spawners.length; i++) {
         s = w.spawners[i]; ctx.fillStyle = '#141a24'; ctx.fillRect(s.x - 7, s.y - 2, 14, 2);
         ctx.fillStyle = s.item ? '#9fe8ff' : '#4a5a78'; ctx.fillRect(s.x - 6, s.y - 2, 12, 1);
+        if (s.item && !RR.settings.perfMode) {
+          ctx.globalAlpha = 0.25 + 0.2 * Math.sin(w.tick * 0.1 + i); ctx.fillStyle = '#9fe8ff'; ctx.fillRect(s.x - 7, s.y - 4, 14, 2); ctx.globalAlpha = 1;
+          for (k = 0; k < 3; k++) { a = ((w.tick * 0.5 + k * 13 + i * 7) % 26) / 26; ctx.globalAlpha = 1 - a; ctx.fillStyle = '#c8f4ff'; ctx.fillRect(Math.round(s.x - 5 + ((k * 37 + i * 11) % 11)), Math.round(s.y - 3 - a * 14), 1, 1); }
+          ctx.globalAlpha = 1;
+        }
         if (!s.item && s.timer > 0) { ctx.fillStyle = '#9fe8ff'; ctx.fillRect(s.x - 6, s.y - 2, Math.round(12 * (1 - s.timer / 420)), 1); }
       }
       for (i = 0; i < w.movers.length; i++) {
@@ -3355,10 +3455,23 @@
         it = w.items[i];
         if (it.held) continue;
         if (it.def.float) { ctx.save(); ctx.translate(0, Math.round(Math.sin(w.tick * 0.06 + i) * (it.def.kind === 'target' ? 2 : 0))); RR.drawItem(ctx, it); ctx.restore(); continue; }
-        RR.drawItem(ctx, it);
+        if (it.spawner && it.ground) {
+          // waiting on its pad: pops in, then hovers gently with a light under it
+          ctx.save(); k = it.age < 12 ? it.age / 12 : 1; a = Math.round(Math.sin(w.tick * 0.07 + i * 1.3) * 1.5) - 2;
+          x = it.x + it.w / 2; y = it.y + it.h;
+          ctx.globalAlpha = 0.35; ctx.fillStyle = '#9fe8ff'; ctx.fillRect(Math.round(x - 5 + a / 2), Math.round(y - 1), Math.round(10 - a), 1); ctx.globalAlpha = 1;
+          ctx.translate(x, y + a); if (k < 1) ctx.scale(k * (1.25 - 0.25 * k), k * (1.25 - 0.25 * k)); ctx.translate(-x, -y);
+          RR.drawItem(ctx, it); ctx.restore();
+          if (it.age < 14) { a = it.age / 14; for (n = 0; n < 6; n++) { m = n / 6 * Math.PI * 2; ctx.fillStyle = '#ffffff'; ctx.globalAlpha = 1 - a; ctx.fillRect(Math.round(x + Math.cos(m) * a * 14), Math.round(y - 4 + Math.sin(m) * a * 9), 2, 2); } ctx.globalAlpha = 1; }
+        } else {
+          // flying fast after a throw: a short speed trail
+          if (!it.ground && Math.abs(it.vx) + Math.abs(it.vy) > 4) { ctx.globalAlpha = 0.35; ctx.fillStyle = '#ffffff'; for (n = 1; n <= 3; n++) ctx.fillRect(Math.round(it.x + it.w / 2 - it.vx * n * 1.2), Math.round(it.y + it.h / 2 - it.vy * n * 1.2), 2, 2); ctx.globalAlpha = 1; }
+          RR.drawItem(ctx, it);
+        }
         if (it.fuse > 0 && (it.fuse % 8) < 4) { ctx.fillStyle = '#ff3030'; ctx.fillRect(Math.round(it.x + it.w / 2) - 1, Math.round(it.y) - 3, 3, 3); }
         if (it.def.kind === 'mine' && it.armed && it.armT > 45 && (w.tick % 40) < 6) { ctx.fillStyle = '#ff3030'; ctx.fillRect(Math.round(it.x + it.w / 2) - 1, Math.round(it.y) - 2, 2, 2); }
-        if (it.spawner && (w.tick + i * 9) % 50 < 5) { ctx.fillStyle = '#ffffff'; ctx.fillRect(Math.round(it.x + it.w) - 1, Math.round(it.y) - 2, 1, 3); ctx.fillRect(Math.round(it.x + it.w) - 2, Math.round(it.y) - 1, 3, 1); }
+        // a twinkle that grows and shrinks on items waiting to be picked up
+        if (it.spawner) { k = (w.tick + i * 23) % 70; if (k < 10) { a = k < 5 ? k : 10 - k; x = Math.round(it.x + it.w - 1 - (i % 3) * 3); y = Math.round(it.y) - 3; ctx.fillStyle = '#ffffff'; ctx.fillRect(x - Math.floor(a / 2), y, a + 1, 1); ctx.fillRect(x, y - Math.floor(a / 2), 1, a + 1); } }
       }
       // players (bodies first, frogs being carried last so they sit on top of their carrier)
       showTag = match.state === 'countdown' || match.roundTicks < 100;
