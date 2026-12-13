@@ -1,11 +1,11 @@
-/* Ribbit Rumble v1.2.1 - production bundle (17 modules). Original code and assets. */
+/* Ribbit Rumble v1.2.2 - production bundle (17 modules). Original code and assets. */
 
 /* ---- src/core.js ---- */
 /* RIBBIT RUMBLE - core: namespace, constants, utils, storage, settings */
 (function (root) {
   'use strict';
   var RR = root.RR = root.RR || {};
-  RR.VERSION = '1.2.1';
+  RR.VERSION = '1.2.2';
   RR.W = 640; RR.H = 360;            // internal resolution (16:9)
   RR.TILE = 16; RR.COLS = 40; RR.ROWS = 22;
   RR.OY = 4;                          // vertical offset of the playfield on screen
@@ -316,6 +316,8 @@
       art: [[-5, -7, 10, 7, '#8a5a2a'], [-5, -7, 2, 2, '#5a3a1a'], [3, -7, 2, 2, '#5a3a1a'], [-1, -6, 2, 6, '#6a4220'], [-4, -3, 8, 1, '#a8763e']] },
     barrel: { name: 'BARREL', kind: 'barrel', pick: false, ammo: 0, radius: 52, w: 12, h: 14, bounce: 0.1, volatile: true, weight: 0,
       art: [[-6, -14, 12, 14, '#d0402a'], [-6, -11, 12, 2, '#7a1f14'], [-6, -5, 12, 2, '#7a1f14'], [-2, -9, 4, 3, '#ffd24a'], [-4, -13, 2, 12, '#f06a4a']] },
+    // a hat knocked off a frog: Y puts it on (the old hat drops). hatVal holds which hat it is
+    hat: { name: 'HAT', kind: 'hat', ammo: -1, weight: 0, w: 12, h: 6, bounce: 0.25, ai: { min: 0, max: 0 }, art: [] },
     target: { name: 'TARGET', kind: 'target', pick: false, float: true, ammo: 0, w: 10, h: 10, weight: 0,
       art: [[-5, -10, 10, 10, '#ffffff'], [-4, -9, 8, 8, '#ff5060'], [-3, -8, 6, 6, '#ffffff'], [-2, -7, 4, 4, '#ff5060'], [-1, -6, 2, 2, '#ffffff']] },
     goal: { name: 'GOAL', kind: 'goal', pick: false, float: true, ammo: 0, w: 12, h: 16, weight: 0,
@@ -1408,9 +1410,11 @@
     if (p.carry) this.dropCarried(p, (this.rand() - 0.5) * 2, -2);
     p.crouch = false; p.slide = 0; p.stun = 0; p.rag = false; p.swingT = 0; p.netted = false;
     if (cause === 'fire') p.burn = 90;
-    if (p.hat && !p.hatOff && cause !== 'lava' && cause !== 'fall') { p.hatOff = true; this.addDebris('hat', p.x + p.w / 2, p.y - 2, (this.rand() - 0.5) * 3, -4.5 - this.rand() * 1.5, p.hat); }
-    if (p.armor.head) { p.armor.head = false; this.addDebris('helmet', p.x + p.w / 2, p.y, (this.rand() - 0.5) * 3, -4); }
-    if (p.armor.body) { p.armor.body = false; this.addDebris('vest', p.x + p.w / 2, p.y + 6, (this.rand() - 0.5) * 3, -3); }
+    // what the frog wore flies off and lands as items anyone can pick up and wear (lost in lava or a pit)
+    var keep = cause !== 'lava' && cause !== 'fall';
+    if (p.hat && !p.hatOff) { p.hatOff = true; if (keep) this.dropWear(p, 'hat', p.hat, (this.rand() - 0.5) * 3, -4.5 - this.rand() * 1.5); }
+    if (p.armor.head) { p.armor.head = false; if (keep) this.dropWear(p, 'helmet', null, (this.rand() - 0.5) * 3, -4); }
+    if (p.armor.body) { p.armor.body = false; if (keep) this.dropWear(p, 'vest', null, (this.rand() - 0.5) * 3, -3); }
     setHeight(p, 8);
     if (cause !== 'lava' && cause !== 'fall') { p.vy = -4.2 - this.rand() * 1.5; p.vx += (this.rand() - 0.5) * 3; }
     var c = RR.COLORS[p.color % RR.COLORS.length];
@@ -1450,6 +1454,19 @@
     var id = this.pool[Math.floor(this.rand() * this.pool.length)];
     s.item = this.spawnItem(id, s.x, s.y); s.item.spawner = s;
   };
+  W.dropWear = function (p, id, hatVal, vx, vy) {
+    var it = this.spawnItem(id, p.x + p.w / 2, p.y + (id === 'vest' ? 10 : 4));
+    if (!this.boxFree(it.x, it.y, it.w, it.h)) it.y = p.y + p.h - it.h;
+    it.hatVal = hatVal; it.vx = vx; it.vy = vy; it.noPick = 24; it.ground = false;
+    return it;
+  };
+  // put on a hat lying in the world; the hat you had on drops (so hats can be swapped back and forth)
+  W.wearHat = function (p, it) {
+    if (p.hat && !p.hatOff) this.dropWear(p, 'hat', p.hat, -p.face * 1.4, -3).noPick = 40;
+    p.hat = it.hatVal; p.hatOff = false; it.dead = true;
+    this.burst(p.x + p.w / 2, p.y - 2, 6, { color: '#ffffff', speed: 1.4, life: 12, grav: 0 });
+    this.sfx('equip', p.x);
+  };
   W.equipArmor = function (p, it) {
     p.armor[it.def.slot] = true; it.dead = true;
     if (it.spawner) { it.spawner.item = null; it.spawner.timer = RESPAWN; it.spawner = null; }
@@ -1461,8 +1478,8 @@
     var i, it, px = p.x + p.w / 2, py = p.y + p.h / 2;
     for (i = 0; i < this.items.length; i++) {
       it = this.items[i];
-      if (it.def.kind !== 'armor' || it.held || it.dead || it.noPick > 0 || p.armor[it.def.slot]) continue;
-      if (RR.dist(px, py, it.x + it.w / 2, it.y + it.h / 2) < 18) { this.equipArmor(p, it); return true; }
+      if ((it.def.kind !== 'armor' && it.def.kind !== 'hat') || it.held || it.dead || it.noPick > 0 || (it.def.kind === 'armor' && p.armor[it.def.slot])) continue;
+      if (RR.dist(px, py, it.x + it.w / 2, it.y + it.h / 2) < 18) { if (it.def.kind === 'hat') this.wearHat(p, it); else this.equipArmor(p, it); return true; }
     }
     return false;
   };
@@ -1482,9 +1499,11 @@
       d = RR.dist(px, py, o.x + o.w / 2, o.y + o.h / 2);
       if (d < bbd) { bbd = d; body = o; }
     }
-    if (body && (!best || bbd < bd)) { this.grabBody(p, body); return true; }
+    // gear lying next to a body wins over the body itself (a KO'd frog's hat usually lands right beside it)
+    if (body && (!best || bbd < bd - (best.def.kind === 'hat' || best.def.kind === 'armor' ? 10 : 0))) { this.grabBody(p, body); return true; }
     if (!best) return false;
     if (best.def.kind === 'armor') { this.equipArmor(p, best); return true; }
+    if (best.def.kind === 'hat') { this.wearHat(p, best); return true; }
     if (p.held) this.releaseHeld(p, -p.face * 1.2, -2);
     p.tongue = { x: best.x + best.w / 2, y: best.y + best.h / 2, t: 7 };
     best.held = p; p.held = best; best.thrown = 0; best.vx = best.vy = 0; best.rot = 0; best.plat = null;
@@ -2036,7 +2055,7 @@
     if (!it) return false;
     var k = it.def.kind;
     if (k === 'melee' || k === 'grenade' || k === 'mine' || k === 'banana') return true;
-    if (k === 'horn' || k === 'armor' || k === 'target' || k === 'goal') return false;
+    if (k === 'horn' || k === 'armor' || k === 'hat' || k === 'target' || k === 'goal') return false;
     return it.ammo > 0;
   }
 
@@ -3000,6 +3019,7 @@
   // item lying in the world / flying. it: world item
   RR.drawItem = function (ctx, it) {
     var d = it.def;
+    if (d.kind === 'hat') { ctx.save(); ctx.translate(Math.round(it.x + it.w / 2), Math.round(it.y + it.h)); if (it.rot) ctx.rotate(it.rot); var r = hatRects(it.hatVal); if (r) rects(ctx, r, hatOutline(it.hatVal)); ctx.restore(); return; }
     ctx.save();
     ctx.translate(Math.round(it.x + it.w / 2), Math.round(it.y + it.h - (d.kind === 'barrel' ? 0 : (d.kind === 'melee' ? 1 : 3))));
     if (d.kind === 'melee' && it.ground) ctx.rotate(Math.PI / 2 * (it.face || 1));
@@ -3489,7 +3509,13 @@
     land: function () { noise(0.06, 0.18, 500); },
     thud: function () { noise(0.09, 0.25, 300); tone('sine', 110, 60, 0.1, 0.25); },
     slide: function () { noise(0.22, 0.12, 3000, 'highpass'); },
-    croak: function (p) { tone('sawtooth', 170 * p, 120 * p, 0.11, 0.2); tone('square', 85 * p, 60 * p, 0.11, 0.12); tone('sawtooth', 140 * p, 95 * p, 0.16, 0.2, 0.12); tone('square', 70 * p, 48 * p, 0.16, 0.12, 0.12); },
+    // "RIB-BIT": two raspy syllables made of fast pulses in the mid range (TV speakers cannot play the deep bass of a real frog)
+    croak: function (p) {
+      var i;
+      for (i = 0; i < 5; i++) { tone('sawtooth', 430 * p, 360 * p, 0.024, 0.3, i * 0.026); tone('square', 215 * p, 180 * p, 0.024, 0.12, i * 0.026); }
+      for (i = 0; i < 4; i++) { tone('sawtooth', 600 * p, 470 * p, 0.022, 0.3, 0.17 + i * 0.024); tone('square', 300 * p, 235 * p, 0.022, 0.12, 0.17 + i * 0.024); }
+      noise(0.12, 0.08, 1400 * p, 'bandpass'); noise(0.1, 0.08, 1900 * p, 'bandpass', 0.17);
+    },
     pickup: function () { tone('triangle', 520, 880, 0.08, 0.22); tone('triangle', 880, 1320, 0.07, 0.16, 0.06); },
     throw: function () { noise(0.1, 0.16, 1800, 'bandpass', 0, null, 4000); },
     empty: function () { tone('square', 1500, 1200, 0.025, 0.12); },
@@ -3598,7 +3624,15 @@
       var s = RR.settings;
       master.gain.value = (s.master / 10) * 0.9; sfxG.gain.value = s.sfx / 10; musG.gain.value = (s.music / 10) * 0.55;
     },
-    play: function (name, pitch) { if (ac && ac.state === 'running' && SFX[name] && RR.settings.sfx > 0) SFX[name](pitch || 1); },
+    play: function (name, pitch) {
+      if (!ac) A.init();
+      if (!ac || !SFX[name] || !(RR.settings.sfx > 0)) return;
+      if (ac.state === 'running') { SFX[name](pitch || 1); return; }
+      // the very first press can come before audio has started: start it and play the sound right after
+      if (ac.state === 'suspended' && ac.resume) {
+        try { var pr = ac.resume(); if (pr && pr.then) pr.then(function () { if (ac.state === 'running') SFX[name](pitch || 1); }); } catch (e) { /* ignore */ }
+      }
+    },
     music: function (name) { wantTrack = name; if (ac && wantTrack !== track) { track = wantTrack; step = 0; nextT = 0; } },
     names: function () { return Object.keys(SFX); },
     // schedules every effect + a bar of each music track once (works even while the context is suspended); returns error list
@@ -4001,15 +4035,16 @@
       update: function () { if (I.anyPressed('b') || I.anyPressed('a')) { sfx('back'); ui.go('main'); } },
       draw: function (ctx) {
         var L = [['STICK/D-PAD', 'MOVE, AIM UP. HOLD DOWN = CROUCH, DOWN WHILE RUNNING = SLIDE'], ['A', 'JUMP (HOLD = HIGHER, KEEP HOLDING = FLUTTER). DOWN + A: DROP THROUGH'], ['X', 'SHOOT / USE WEAPON'],
-          ['Y', 'GRAB / THROW GEAR, ARMOR, DIZZY FROGS (UP+Y HIGH, DOWN+Y DROP)'], ['B', 'CROAK (TRIGGERS BEND THE PITCH)'], ['LB', 'STRAFE - HOLD TO KEEP FACING THE SAME WAY'], ['RB', 'RAGDOLL - GO LIMP, PRESS AGAIN TO GET UP'], ['MENU', 'PAUSE']], i;
+          ['Y', 'GRAB / THROW (UP+Y HIGH, DOWN+Y DROP). PUTS ON HATS AND ARMOR'], ['B', 'CROAK (TRIGGERS BEND THE PITCH)'], ['LB', 'STRAFE - HOLD TO KEEP FACING THE SAME WAY'], ['RB', 'RAGDOLL - GO LIMP, PRESS AGAIN TO GET UP'], ['MENU', 'PAUSE']], i;
         title(ctx, 'HOW TO PLAY'); panel(ctx, 40, 50, 560, 262);
         for (i = 0; i < L.length; i++) { RR.text(ctx, L[i][0], 180, 62 + i * 17, 2, GOLD, 1); RR.text(ctx, L[i][1], 194, 65 + i * 17, 1, WHITE, 0); }
         ['LAST FROG STANDING WINS THE ROUND. ONE HIT ELIMINATES - GRAB A WEAPON FROM THE GLOWING PADS FAST!',
           'FIRST TO THE TARGET SCORE WINS THE MATCH. IF A ROUND DRAGS ON, SUDDEN DEATH FLOODS THE ARENA.',
           'WATCH OUT: SPIKES, SLUDGE, LAVA, PITS, BARRELS (THEY CHAIN!), CRUMBLING PLATFORMS AND SLIP PEELS.',
-          'ARMOR SOAKS ONE HIT. FIRE SPREADS. BUMP ? BOXES FROM BELOW, BOUNCE ON SPRINGS, SMASH GLASS.',
+          'ARMOR SOAKS ONE HIT. A KNOCKED-OUT FROG DROPS ITS HAT AND ARMOR - PRESS Y ON THEM TO WEAR THEM.',
+          'FIRE SPREADS. BUMP ? BOXES FROM BELOW, BOUNCE ON SPRINGS, SMASH GLASS. Y ALSO CARRIES DIZZY FROGS.',
           'KEYBOARD 1: WASD, SPACE JUMP, E GRAB/THROW, F FIRE, Q CROAK, SHIFT STRAFE, R RAGDOLL, ESC PAUSE',
-          'KEYBOARD 2: ARROWS, N JUMP, M FIRE, COMMA GRAB/THROW, SLASH CROAK, L STRAFE, K RAGDOLL, P PAUSE'].forEach(function (s, k) { RR.text(ctx, s, 52, 202 + k * 13 + (k > 3 ? 8 : 0), 1, k > 3 ? '#9fe8ff' : '#e8f0ff', 0); });
+          'KEYBOARD 2: ARROWS, N JUMP, M FIRE, COMMA GRAB/THROW, SLASH CROAK, L STRAFE, K RAGDOLL, P PAUSE'].forEach(function (s, k) { RR.text(ctx, s, 52, 196 + k * 12 + (k > 4 ? 6 : 0), 1, k > 4 ? '#9fe8ff' : '#e8f0ff', 0); });
         hint(ctx, 'A / B: BACK');
       }
     },
