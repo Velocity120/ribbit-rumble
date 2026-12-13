@@ -1,4 +1,4 @@
-/* Ribbit Rumble v1.0.0 - production bundle (16 modules). Original code and assets. */
+/* Ribbit Rumble v1.2.0 - production bundle (17 modules). Original code and assets. */
 
 /* ---- src/core.js ---- */
 /* RIBBIT RUMBLE - core: namespace, constants, utils, storage, settings */
@@ -723,6 +723,73 @@
     return RR.LEVELS[0];
   };
   RR.allLevels = function () { return RR.LEVELS.concat(RR.CUSTOM_LEVELS); };
+  RR.mirrorRow = mirrorRow;
+
+  // ---------------------------------------------------------------- custom levels (level editor slots)
+  var CKEY = 'ribbit-rumble-custom-v1', VALID = /^[.#=I^~<>BFGJQDPWXTOZU]{40}$/;
+  RR.CUSTOM_SLOTS = 4;
+  RR.EDITOR_THEMES = ['factory', 'rooftops', 'sewer', 'space', 'jungle', 'ice', 'train', 'volcano', 'castle', 'market', 'lab', 'desert'];
+  // full 40-column rows of a built-in arena (to start a custom level from)
+  RR.arenaRows = function (id) {
+    var def = null, i, out = [], row;
+    for (i = 0; i < RR.LEVEL_DEFS.length; i++) if (RR.LEVEL_DEFS[i].id === id) def = RR.LEVEL_DEFS[i];
+    if (!def) return null;
+    for (i = 0; i < RR.ROWS; i++) { row = def.rows[i] || ''; if (row.length <= 20) { while (row.length < 20) row += '.'; row = mirrorRow(row); } out.push(row); }
+    return out;
+  };
+  RR.blankLevelRows = function () {
+    var out = [], r;
+    for (r = 0; r < RR.ROWS; r++) out.push(r >= 20 ? '########################################' : (r === 19 ? '..P.........W............W..........P..' + '.' : '........................................'));
+    return out;
+  };
+  // problems that stop a level from being played; warnings are shown but allowed
+  RR.checkCustomLevel = function (def) {
+    var L = RR.buildLevel({ id: 'check', name: 'CHECK', theme: def.theme, rows: def.rows }), errs = [], warns = [], i, sp, t, ok, y;
+    if (L.problems.length) errs.push('BAD MAP DATA');
+    if (L.spawns.length < 2) errs.push('NEEDS AT LEAST 2 SPAWNS (P)');
+    for (i = 0; i < L.spawns.length; i++) {
+      sp = L.spawns[i]; ok = false;
+      for (y = sp.cy + 1; y < Math.min(RR.ROWS, sp.cy + 8); y++) { t = L.grid[y * RR.COLS + sp.cx]; if (t === RR.TILES.SPIKE || t === RR.TILES.LAVA) break; if (RR.isSolidTile(t) || RR.isOneWayTile(t)) { ok = true; break; } }
+      if (!ok) { warns.push('A SPAWN HAS NO SAFE FLOOR'); break; }
+      if (RR.isSolidTile(L.grid[sp.cy * RR.COLS + sp.cx])) { errs.push('A SPAWN IS INSIDE A WALL'); break; }
+    }
+    if (L.spawns.length < 4) warns.push('4 SPAWNS RECOMMENDED');
+    if (!L.pads.length) warns.push('NO WEAPON PADS (W)');
+    if (L.teles.length % 2) warns.push('TELEPORTERS (T) WORK IN PAIRS');
+    return { errors: errs, warnings: warns, level: L };
+  };
+  function cleanSlot(d, i) {
+    var rows = [], r, ok = d && d.rows && d.rows.length === RR.ROWS;
+    for (r = 0; ok && r < RR.ROWS; r++) { if (typeof d.rows[r] !== 'string' || !VALID.test(d.rows[r])) ok = false; else rows.push(d.rows[r]); }
+    if (!ok) return null;
+    return { name: String(d.name || ('MY ARENA ' + (i + 1))).toUpperCase().replace(/[^A-Z0-9 \-!]/g, '').substr(0, 14) || ('MY ARENA ' + (i + 1)),
+      theme: RR.EDITOR_THEMES.indexOf(d.theme) >= 0 ? d.theme : 'factory', rows: rows };
+  }
+  RR.loadCustomSlots = function () {
+    var raw = RR.storage.get(CKEY, []), out = [], i;
+    if (!raw || typeof raw.length !== 'number') raw = [];
+    for (i = 0; i < RR.CUSTOM_SLOTS; i++) out.push(cleanSlot(raw[i], i));
+    return out;
+  };
+  RR.refreshCustomLevels = function () {
+    var slots = RR.loadCustomSlots(), i, chk;
+    RR.CUSTOM_LEVELS.length = 0;
+    for (i = 0; i < slots.length; i++) {
+      if (!slots[i]) continue;
+      chk = RR.checkCustomLevel(slots[i]);
+      if (chk.errors.length) continue;
+      chk.level.id = 'custom-' + (i + 1); chk.level.name = slots[i].name; chk.level.custom = true;
+      RR.CUSTOM_LEVELS.push(chk.level);
+    }
+    return RR.CUSTOM_LEVELS;
+  };
+  RR.saveCustomSlot = function (i, def) {
+    var slots = RR.loadCustomSlots(), d = cleanSlot(def, i);
+    if (!d) return false;
+    slots[i] = d; RR.storage.set(CKEY, slots); RR.refreshCustomLevels();
+    return true;
+  };
+  RR.deleteCustomSlot = function (i) { var slots = RR.loadCustomSlots(); slots[i] = null; RR.storage.set(CKEY, slots); RR.refreshCustomLevels(); };
 })(typeof window !== 'undefined' ? window : this);
 
 
@@ -1851,6 +1918,8 @@
     if (this.flash > 0) this.flash--;
   };
   function alive(o) { return !o.dead; }
+  // custom levels are checked with the tile rules above, so they load once those exist
+  if (RR.refreshCustomLevels) RR.refreshCustomLevels();
 })(typeof window !== 'undefined' ? window : this);
 
 
@@ -2332,7 +2401,10 @@
     if (!d) { d = devices[id] = { id: id, kind: kind, label: label || id, connected: false, st: blank(), prev: blank(), rep: { x: 0, y: 0, tx: 0, ty: 0 }, nav: { x: 0, y: 0 }, raw: { buttons: [], axes: [] }, rawPrev: [], pad: null, padIndex: -1 }; order.push(id); }
     return d;
   }
-  function anyKey(list) { for (var i = 0; i < list.length; i++) if (keys[list[i]]) return true; return false; }
+  // a key counts as down for one poll even if it was tapped and released between two frames
+  var taps = {};
+  function kd(c) { return !!(keys[c] || taps[c]); }
+  function anyKey(list) { for (var i = 0; i < list.length; i++) if (kd(list[i])) return true; return false; }
   function dz(v) { var a = Math.abs(v); if (a < DEAD) return 0; return (v < 0 ? -1 : 1) * Math.min(1, (a - DEAD) / (1 - DEAD)); }
 
   function nativeToStd(n, i) {
@@ -2358,13 +2430,14 @@
       // keyboards
       for (id in KB) {
         k = KB[id]; d = getDev(id, 'kb', k.label); d.connected = true; st = d.st;
-        st.left = !!keys[k.left]; st.right = !!keys[k.right]; st.up = !!keys[k.up]; st.down = !!keys[k.down];
+        st.left = kd(k.left); st.right = kd(k.right); st.up = kd(k.up); st.down = kd(k.down);
         st.mx = (st.right ? 1 : 0) - (st.left ? 1 : 0); st.my = (st.down ? 1 : 0) - (st.up ? 1 : 0);
         st.jump = anyKey(k.jump); st.grab = anyKey(k.grab); st.fire = anyKey(k.fire); st.drop = anyKey(k.drop); st.taunt = anyKey(k.taunt); st.crouch = anyKey(k.crouch);
         st.strafe = anyKey(k.strafe); st.ragdoll = anyKey(k.ragdoll); st.pitch = 0;
         st.a = anyKey(k.a); st.b = anyKey(k.b); st.x = anyKey(k.x); st.y = anyKey(k.y); st.start = anyKey(k.start); st.lb = anyKey(k.lb); st.rb = anyKey(k.rb);
         st.lt = false; st.rt = false;
       }
+      taps = {};
       // gamepads: native bridge wins over the Gamepad API to avoid double input
       if (I.nativeActive()) {
         for (i = 0; i < nativePads.length; i++) if (nativePads[i]) src.push({ id: 'xpad' + (nativePads[i].i === undefined ? i : nativePads[i].i), pad: nativeToStd(nativePads[i], i) });
@@ -2432,7 +2505,7 @@
         else if (d.pad.vibrationActuator && d.pad.vibrationActuator.playEffect) d.pad.vibrationActuator.playEffect('dual-rumble', { duration: ms, strongMagnitude: strength, weakMagnitude: strength * 0.6 });
       } catch (e) { /* vibration is optional */ }
     },
-    keyDown: function (code) { keys[code] = true; }, keyUp: function (code) { keys[code] = false; },
+    keyDown: function (code) { keys[code] = true; taps[code] = true; }, keyUp: function (code) { keys[code] = false; },
     reset: function () { var id; keys = {}; for (id in devices) delete devices[id]; order.length = 0; I.virtual.length = 0; nativePads = null; },
     makeVirtualPad: function (name) {
       var p = { id: name || 'Virtual Pad', mapping: 'standard', connected: true, buttons: [], axes: [0, 0, 0, 0] }, i;
@@ -2453,7 +2526,7 @@
       var k = e.keyCode;
       // text entry (profile names): letters, digits, space, minus, backspace
       if (I.typed.length < 16 && ((k >= 65 && k <= 90) || (k >= 48 && k <= 57) || k === 32 || k === 8 || k === 189 || k === 173)) I.typed.push(k === 8 ? '\b' : (k === 189 || k === 173 ? '-' : String.fromCharCode(k)));
-      keys[e.keyCode] = true;
+      keys[e.keyCode] = true; taps[e.keyCode] = true;
       if ((e.keyCode >= 32 && e.keyCode <= 40) || e.keyCode === 8 || e.keyCode === 191) { if (e.preventDefault) e.preventDefault(); }
     });
     root.addEventListener('keyup', function (e) { keys[e.keyCode] = false; });
@@ -3597,7 +3670,7 @@
 
     matchCfg: function (players, mode) {
       var r = ui.rules, sets = Object.keys(RR.WEAPON_SETS);
-      return { players: players, points: r.points, arenas: r.arena >= 0 && RR.LEVELS[r.arena] ? [RR.LEVELS[r.arena].id] : null, randomArenas: true,
+      return { players: players, points: r.points, arenas: r.arena >= 0 && RR.allLevels()[r.arena] ? [RR.allLevels()[r.arena].id] : null, randomArenas: true,
         roundTime: TIMES[r.time] || 0, weaponSet: sets[r.weapons] || 'ALL', mode: mode || 'versus', maxParts: RR.settings.perfMode ? 140 : 360 };
     },
     startMatch: function (cfg, from) {
@@ -3684,7 +3757,7 @@
     function cyc(k, n, d, min) { return function () { r[k] = wrap(r[k] - (min || 0) + d, n) + (min || 0); saveRules(); }; }
     return [
       { label: 'POINTS TO WIN', value: function () { return String(r.points); }, left: cyc('points', 15, -1, 1), right: cyc('points', 15, 1, 1) },
-      { label: 'ARENA', value: function () { return r.arena < 0 ? 'RANDOM ROTATION' : RR.LEVELS[r.arena].name; }, left: function () { r.arena = wrap(r.arena + 1 - 1, RR.LEVELS.length + 1) - 1; saveRules(); }, right: function () { r.arena = wrap(r.arena + 1 + 1, RR.LEVELS.length + 1) - 1; saveRules(); } },
+      { label: 'ARENA', value: function () { var all = RR.allLevels(); if (r.arena >= all.length) r.arena = -1; return r.arena < 0 ? 'RANDOM ROTATION' : (all[r.arena].custom ? 'MY: ' : '') + all[r.arena].name; }, left: function () { r.arena = wrap(r.arena + 1 - 1, RR.allLevels().length + 1) - 1; saveRules(); }, right: function () { r.arena = wrap(r.arena + 1 + 1, RR.allLevels().length + 1) - 1; saveRules(); } },
       { label: 'ROUND TIME', value: function () { return TIMES[r.time] ? TIMES[r.time] + ' SEC, THEN SUDDEN DEATH' : 'UNLIMITED'; }, left: cyc('time', TIMES.length, -1), right: cyc('time', TIMES.length, 1) },
       { label: 'WEAPONS', value: function () { return sets[r.weapons]; }, left: cyc('weapons', sets.length, -1), right: cyc('weapons', sets.length, 1) },
       { label: 'BOT LEVEL', value: function () { return RR.DIFFS[r.diff]; }, left: cyc('diff', 3, -1), right: cyc('diff', 3, 1) },
@@ -3799,11 +3872,12 @@
         var a = ui.rules.arena, th;
         title(ctx, 'MATCH SETTINGS');
         panel(ctx, 80, 70, 480, 170); listDraw(ctx, st, RULES, 100, 86, 25, 2, 440);
-        th = a >= 0 ? RR.THEMES[RR.LEVELS[a].theme] : null;
+        if (a >= RR.allLevels().length) a = -1;
+        th = a >= 0 ? RR.THEMES[RR.allLevels()[a].theme] : null;
         panel(ctx, 80, 252, 480, 62);
         if (th) { ctx.fillStyle = th.sky[1]; ctx.fillRect(90, 260, 90, 46); ctx.fillStyle = th.tile; ctx.fillRect(90, 292, 90, 14); ctx.fillStyle = th.hi; ctx.fillRect(90, 292, 90, 3); ctx.fillStyle = th.plat; ctx.fillRect(110, 276, 40, 4); }
         else RR.text(ctx, '?', 135, 268, 6, GOLD, 0.5, INK);
-        RR.text(ctx, a >= 0 ? RR.LEVELS[a].name : 'ALL ' + RR.LEVELS.length + ' ARENAS, SHUFFLED', 194, 264, 2, WHITE, 0);
+        RR.text(ctx, a >= 0 ? RR.allLevels()[a].name : 'ALL ' + RR.LEVELS.length + ' ARENAS, SHUFFLED', 194, 264, 2, WHITE, 0);
         RR.text(ctx, ui.lobby.count() + ' FROGS   FIRST TO ' + ui.rules.points + ' ROUND WINS TAKES THE POND', 194, 284, 1, DIM, 0);
         RR.text(ctx, 'LAST FROG STANDING WINS A ROUND. ONE HIT IS ALL IT TAKES.', 194, 296, 1, DIM, 0);
         hint(ctx, 'LEFT/RIGHT: CHANGE   A / MENU: START   B: BACK TO LOBBY');
@@ -3921,15 +3995,16 @@
     howto: {
       update: function () { if (I.anyPressed('b') || I.anyPressed('a')) { sfx('back'); ui.go('main'); } },
       draw: function (ctx) {
-        var L = [['STICK/D-PAD', 'MOVE, AIM UP. HOLD DOWN = CROUCH, DOWN WHILE RUNNING = SLIDE'], ['A', 'JUMP (HOLD = HIGHER). DOWN + A DROPS THROUGH THIN PLATFORMS'], ['X', 'SHOOT / USE WEAPON'],
-          ['Y', 'GRAB / THROW (UP + Y = HIGH, DOWN + Y = DROP). THROWN GEAR STUNS!'], ['B', 'CROAK (TRIGGERS BEND THE PITCH)'], ['LB', 'STRAFE - HOLD TO KEEP FACING THE SAME WAY'], ['RB', 'RAGDOLL - GO LIMP, PRESS AGAIN TO GET UP'], ['MENU', 'PAUSE']], i;
+        var L = [['STICK/D-PAD', 'MOVE, AIM UP. HOLD DOWN = CROUCH, DOWN WHILE RUNNING = SLIDE'], ['A', 'JUMP (HOLD = HIGHER, KEEP HOLDING = FLUTTER). DOWN + A: DROP THROUGH'], ['X', 'SHOOT / USE WEAPON'],
+          ['Y', 'GRAB / THROW GEAR, ARMOR, DIZZY FROGS (UP+Y HIGH, DOWN+Y DROP)'], ['B', 'CROAK (TRIGGERS BEND THE PITCH)'], ['LB', 'STRAFE - HOLD TO KEEP FACING THE SAME WAY'], ['RB', 'RAGDOLL - GO LIMP, PRESS AGAIN TO GET UP'], ['MENU', 'PAUSE']], i;
         title(ctx, 'HOW TO PLAY'); panel(ctx, 40, 50, 560, 262);
         for (i = 0; i < L.length; i++) { RR.text(ctx, L[i][0], 180, 62 + i * 17, 2, GOLD, 1); RR.text(ctx, L[i][1], 194, 65 + i * 17, 1, WHITE, 0); }
         ['LAST FROG STANDING WINS THE ROUND. ONE HIT ELIMINATES - GRAB A WEAPON FROM THE GLOWING PADS FAST!',
           'FIRST TO THE TARGET SCORE WINS THE MATCH. IF A ROUND DRAGS ON, SUDDEN DEATH FLOODS THE ARENA.',
           'WATCH OUT: SPIKES, SLUDGE, LAVA, PITS, BARRELS (THEY CHAIN!), CRUMBLING PLATFORMS AND SLIP PEELS.',
+          'ARMOR SOAKS ONE HIT. FIRE SPREADS. BUMP ? BOXES FROM BELOW, BOUNCE ON SPRINGS, SMASH GLASS.',
           'KEYBOARD 1: WASD, SPACE JUMP, E GRAB/THROW, F FIRE, Q CROAK, SHIFT STRAFE, R RAGDOLL, ESC PAUSE',
-          'KEYBOARD 2: ARROWS, N JUMP, M FIRE, COMMA GRAB/THROW, SLASH CROAK, L STRAFE, K RAGDOLL, P PAUSE'].forEach(function (s, k) { RR.text(ctx, s, 52, 206 + k * 13 + (k > 2 ? 10 : 0), 1, k > 2 ? '#9fe8ff' : '#e8f0ff', 0); });
+          'KEYBOARD 2: ARROWS, N JUMP, M FIRE, COMMA GRAB/THROW, SLASH CROAK, L STRAFE, K RAGDOLL, P PAUSE'].forEach(function (s, k) { RR.text(ctx, s, 52, 202 + k * 13 + (k > 3 ? 8 : 0), 1, k > 3 ? '#9fe8ff' : '#e8f0ff', 0); });
         hint(ctx, 'A / B: BACK');
       }
     },
@@ -4082,7 +4157,7 @@
   };
   function profileItems(list) {
     var items = list.map(function (p) { return { label: p.name, act: function () { ui.go('profile'); ui.st.id = p.id; } }; });
-    if (list.length < RR.MAX_PROFILES) items.push({ label: 'NEW PROFILE', act: function () { startNameEdit('', function (name) { var p = RR.addProfile(name); ui.go('profile'); ui.st.id = p.id; }, 'profiles'); } });
+    if (list.length < RR.MAX_PROFILES) items.push({ label: 'NEW PROFILE', act: function () { startNameEdit('', function (name) { var p = RR.addProfile(name); ui.go('profile'); ui.st.id = p.id; }, function () { ui.go('profiles'); }); } });
     items.push({ label: 'BACK', act: function () { ui.go('main'); } });
     return items;
   }
@@ -4115,7 +4190,7 @@
       { label: 'COLOR', value: function () { return RR.COLORS[p.color].name; }, left: upd(function (q) { q.color = wrap(q.color - 1, RR.COLORS.length); }), right: upd(function (q) { q.color = wrap(q.color + 1, RR.COLORS.length); }) },
       { label: 'SKIN', value: function () { return RR.SKINS[p.skin]; }, left: upd(function (q) { q.skin = wrap(q.skin - 1, RR.SKINS.length); }), right: upd(function (q) { q.skin = wrap(q.skin + 1, RR.SKINS.length); }) },
       { label: 'HAT', value: function () { return p.hat === RR.CUSTOM_HAT ? 'MY DRAWN HAT' : RR.HATS[p.hat]; }, left: cycHat(-1), right: cycHat(1) },
-      { label: 'RENAME', act: function () { startNameEdit(p.name, function (name) { RR.updateProfile(p.id, function (q) { q.name = RR.cleanName(name); }); ui.go('profile'); ui.st.id = p.id; ui.st.cur = 3; }, 'profile', p.id); } },
+      { label: 'RENAME', act: function () { startNameEdit(p.name, function (name) { RR.updateProfile(p.id, function (q) { q.name = RR.cleanName(name); }); ui.go('profile'); ui.st.id = p.id; ui.st.cur = 3; }, function () { ui.go('profile'); ui.st.id = p.id; ui.st.cur = 3; }); } },
       { label: 'DRAW A HAT', act: function () { ui.go('hatstudio'); ui.st.id = p.id; } },
       { label: 'DELETE PROFILE', act: function () { if (st.del) { RR.deleteProfile(p.id); ui.go('profiles'); } else st.del = 1; } },
       { label: 'BACK', act: function () { ui.go('profiles'); } }
@@ -4123,39 +4198,42 @@
   }
 
   // ---------------------------------------------------------------- NAME ENTRY (pad: up/down letters; keyboard: just type)
-  function startNameEdit(name, done, backTo, backId) {
-    var chars = [], i, src = RR.cleanName(name || 'FROG');
-    for (i = 0; i < RR.NAME_MAX; i++) chars.push(i < src.length ? src.charAt(i) : ' ');
+  // shared text entry: done(text) / cancel(); max letters (default the profile name length)
+  function startNameEdit(name, done, cancel, max, heading) {
+    var chars = [], i, src = String(name || 'FROG').toUpperCase();
+    max = max || RR.NAME_MAX;
+    for (i = 0; i < max; i++) chars.push(i < src.length && RR.NAME_CHARS.indexOf(src.charAt(i)) >= 0 ? src.charAt(i) : ' ');
     keyOnce(13); keyOnce(27);
-    ui.go('nameedit'); ui.st.chars = chars; ui.st.pos = 0; ui.st.done = done; ui.st.back = backTo; ui.st.backId = backId; I.takeTyped();
+    ui.go('nameedit'); ui.st.chars = chars; ui.st.pos = 0; ui.st.done = done; ui.st.cancel = cancel; ui.st.max = max; ui.st.heading = heading || 'NAME YOUR FROG'; I.takeTyped();
   }
+  ui.textEntry = startNameEdit;
   S.nameedit = {
     update: function (st) {
       var nav = I.anyNav(), typed = I.takeTyped(), i, c, k, cs = RR.NAME_CHARS;
       for (i = 0; i < typed.length; i++) {
         c = typed[i];
         if (c === '\b') { st.pos = Math.max(0, st.pos - (st.chars[st.pos] === ' ' ? 1 : 0)); st.chars[st.pos] = ' '; }
-        else if (cs.indexOf(c) >= 0 && st.pos < RR.NAME_MAX) { st.chars[st.pos] = c; st.pos = Math.min(RR.NAME_MAX - 1, st.pos + 1); }
+        else if (cs.indexOf(c) >= 0 && st.pos < st.max) { st.chars[st.pos] = c; st.pos = Math.min(st.max - 1, st.pos + 1); }
       }
       if (typed.length) { sfx('menuMove'); return; }
-      if (nav.x) { st.pos = wrap(st.pos + nav.x, RR.NAME_MAX); sfx('menuMove'); }
+      if (nav.x) { st.pos = wrap(st.pos + nav.x, st.max); sfx('menuMove'); }
       if (nav.y) { k = cs.indexOf(st.chars[st.pos]); st.chars[st.pos] = cs.charAt(wrap(k - nav.y, cs.length)); sfx('menuMove'); }
       if (padPressed('x')) { st.chars[st.pos] = ' '; sfx('back'); }
       if (padPressed('a') || padPressed('start') || keyOnce(13)) { sfx('confirm'); st.done(st.chars.join('')); return; }
-      if (padPressed('b') || keyOnce(27)) { sfx('back'); ui.go(st.back); if (st.backId) ui.st.id = st.backId; }
+      if (padPressed('b') || keyOnce(27)) { sfx('back'); st.cancel(); }
     },
     draw: function (ctx, st) {
-      var i, x0 = W / 2 - RR.NAME_MAX * 18, x;
-      K.title(ctx, 'NAME YOUR FROG');
-      K.panel(ctx, x0 - 20, 110, RR.NAME_MAX * 36 + 40, 90);
-      for (i = 0; i < RR.NAME_MAX; i++) {
-        x = x0 + i * 36;
-        ctx.fillStyle = i === st.pos ? 'rgba(125,255,74,0.25)' : 'rgba(255,255,255,0.06)'; ctx.fillRect(x, 124, 30, 40);
-        ctx.fillStyle = i === st.pos ? GREEN : DIM; ctx.fillRect(x, 164, 30, 2);
-        RR.text(ctx, st.chars[i] === ' ' ? '' : st.chars[i], x + 15, 132, 5, i === st.pos ? WHITE : '#c8d4e8', 0.5, INK);
-        if (i === st.pos && (ui.t & 16)) { RR.text(ctx, '^', x + 15, 114, 1, GREEN, 0.5); RR.text(ctx, 'V', x + 15, 170, 1, GREEN, 0.5); }
+      var i, cw = st.max > 10 ? 30 : 36, x0 = W / 2 - st.max * cw / 2, x;
+      K.title(ctx, st.heading);
+      K.panel(ctx, x0 - 20, 110, st.max * cw + 40, 90);
+      for (i = 0; i < st.max; i++) {
+        x = x0 + i * cw;
+        ctx.fillStyle = i === st.pos ? 'rgba(125,255,74,0.25)' : 'rgba(255,255,255,0.06)'; ctx.fillRect(x, 124, cw - 6, 40);
+        ctx.fillStyle = i === st.pos ? GREEN : DIM; ctx.fillRect(x, 164, cw - 6, 2);
+        RR.text(ctx, st.chars[i] === ' ' ? '' : st.chars[i], x + (cw - 6) / 2, 132, cw > 30 ? 5 : 4, i === st.pos ? WHITE : '#c8d4e8', 0.5, INK);
+        if (i === st.pos && (ui.t & 16)) { RR.text(ctx, '^', x + (cw - 6) / 2, 114, 1, GREEN, 0.5); RR.text(ctx, 'V', x + (cw - 6) / 2, 170, 1, GREEN, 0.5); }
       }
-      RR.text(ctx, 'PREVIEW: ' + RR.cleanName(st.chars.join('')), W / 2, 214, 2, GOLD, 0.5, INK);
+      RR.text(ctx, st.chars.join('').replace(/^\s+|\s+$/g, '') || '...', W / 2, 214, 2, GOLD, 0.5, INK);
       K.hint(ctx, 'PAD: UP/DOWN LETTER, LEFT/RIGHT MOVE, X ERASE, A DONE, B CANCEL     KEYBOARD: TYPE, ENTER DONE, ESC CANCEL');
     }
   };
@@ -4246,6 +4324,269 @@
 })(typeof window !== 'undefined' ? window : this);
 
 
+/* ---- src/ui-editor.js ---- */
+/* RIBBIT RUMBLE - level editor: paint arenas tile by tile, test-play them, save to 4 slots */
+(function (root) {
+  'use strict';
+  var RR = root.RR, ui = RR.ui, I = RR.input, K = ui.kit, S = ui.screens, W = RR.W, H = RR.H, T = RR.TILE, COLS = RR.COLS, ROWS = RR.ROWS, TL = RR.TILES;
+  var INK = K.INK, GOLD = K.GOLD, WHITE = K.WHITE, DIM = K.DIM, GREEN = K.GREEN, sfx = K.sfx, wrap = K.wrap;
+  var BRUSHES = [
+    ['#', 'WALL'], ['=', 'PLATFORM'], ['I', 'ICE'], ['^', 'SPIKES'], ['~', 'LAVA / GOO'], ['<', 'CONVEYOR LEFT'], ['>', 'CONVEYOR RIGHT'],
+    ['B', 'CRATE'], ['F', 'FALLING PLATFORM'], ['G', 'GLASS'], ['J', 'SPRING'], ['Q', 'ITEM BOX'], ['D', 'DOOR'],
+    ['P', 'SPAWN POINT'], ['W', 'WEAPON PAD'], ['X', 'BARREL'], ['T', 'TELEPORTER']
+  ];
+  var MIRROR = { '<': '>', '>': '<' };
+
+  function mk(w, h) { var c = root.document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function rowsOf(ed) { return ed.map.map(function (r) { return r.join(''); }); }
+  function defOf(ed) { return { name: ed.name, theme: ed.theme, rows: rowsOf(ed) }; }
+  function open(slot) {
+    var saved = RR.loadCustomSlots()[slot], rows = saved ? saved.rows : RR.blankLevelRows();
+    ui.editor = { slot: slot, name: saved ? saved.name : 'MY ARENA ' + (slot + 1), theme: saved ? saved.theme : 'factory',
+      map: rows.map(function (r) { return r.split(''); }), cx: 20, cy: 12, brush: 0, mirror: true, dirty: false, ver: 1, menu: null, msg: '', msgT: 0, tpl: 0 };
+    ui.go('editor');
+  }
+  function say(ed, m) { ed.msg = m; ed.msgT = 150; }
+  function setCell(ed, cx, cy, ch) {
+    if (cx < 0 || cy < 0 || cx >= COLS || cy >= ROWS || ed.map[cy][cx] === ch) return false;
+    ed.map[cy][cx] = ch; ed.ver++; ed.dirty = true;
+    return true;
+  }
+  function paint(ed, cx, cy, ch) {
+    var a = setCell(ed, cx, cy, ch);
+    if (ed.mirror) a = setCell(ed, COLS - 1 - cx, cy, MIRROR[ch] || ch) || a;
+    return a;
+  }
+  // paint from the last painted cell to the cursor, so fast mouse drags leave no gaps
+  function stroke(ed, ch) {
+    var l = ed.last || { cx: ed.cx, cy: ed.cy }, n = Math.max(Math.abs(ed.cx - l.cx), Math.abs(ed.cy - l.cy)), i, did = false;
+    for (i = 0; i <= n; i++) did = paint(ed, Math.round(l.cx + (ed.cx - l.cx) * (n ? i / n : 1)), Math.round(l.cy + (ed.cy - l.cy) * (n ? i / n : 1)), ch) || did;
+    ed.last = { cx: ed.cx, cy: ed.cy };
+    return did;
+  }
+  function save(ed) {
+    var chk = RR.checkCustomLevel(defOf(ed));
+    RR.saveCustomSlot(ed.slot, defOf(ed)); ed.dirty = false;
+    say(ed, chk.errors.length ? 'SAVED - BUT ' + chk.errors[0] : 'SAVED TO SLOT ' + (ed.slot + 1) + '. PICK IT UNDER RULES > ARENA');
+    sfx('confirm');
+  }
+  function testPlay(ed) {
+    var chk = RR.checkCustomLevel(defOf(ed)), c;
+    if (chk.errors.length) { say(ed, chk.errors[0]); sfx('back'); return; }
+    chk.level.id = 'custom-test'; chk.level.name = ed.name;
+    c = ui.matchCfg([{ name: RR.NAMES[0], color: 0, skin: 0, hat: 0, device: ui.lead },
+      { name: 'DUMMY 1', color: 7, skin: 1, hat: 8, bot: true, diff: 0 }, { name: 'DUMMY 2', color: 5, skin: 3, hat: 5, bot: true, diff: 0 }], 'training');
+    c.levelObj = chk.level; c.roundTime = 0;
+    ed.menu = null;
+    ui.startMatch(c, 'editor');
+  }
+
+  // ---------------------------------------------------------------- mouse (optional: left paints, right erases, wheel picks a brush)
+  var mouse = { x: -1, y: -1, btn: 0, moved: 0, wheel: 0 };
+  function toBuf(e) {
+    var cv = e.target, r = RR.blitRect, sx = cv.width / (cv.clientWidth || cv.width), px = (e.offsetX || 0) * sx, py = (e.offsetY || 0) * sx;
+    if (!r) return;
+    mouse.x = (px - r.x) / r.w * W; mouse.y = (py - r.y) / r.h * H; mouse.moved = 90;
+  }
+  if (root.document && root.addEventListener) {
+    root.addEventListener('load', function () {
+      var cv = root.document.querySelector('canvas');
+      if (!cv) return;
+      cv.addEventListener('mousemove', toBuf);
+      cv.addEventListener('mousedown', function (e) { if (ui.screen !== 'editor') return; toBuf(e); mouse.btn = e.button === 2 ? 2 : 1; });
+      root.addEventListener('mouseup', function () { mouse.btn = 0; });
+      cv.addEventListener('contextmenu', function (e) { if (ui.screen === 'editor') e.preventDefault(); });
+      cv.addEventListener('wheel', function (e) { if (ui.screen !== 'editor') return; mouse.wheel += e.deltaY > 0 ? 1 : -1; e.preventDefault(); });
+    });
+  }
+
+  // ---------------------------------------------------------------- slot picker
+  S.editmenu = {
+    update: function (st) {
+      var nav = I.anyNav(), slots = RR.loadCustomSlots();
+      if (I.anyPressed('b')) { sfx('back'); ui.go('main'); return; }
+      if (nav.y) { st.cur = wrap(st.cur + nav.y, RR.CUSTOM_SLOTS); st.del = 0; sfx('menuMove'); }
+      if (I.anyPressed('a') || I.anyPressed('start')) { sfx('confirm'); open(st.cur); return; }
+      if (I.anyPressed('x') && slots[st.cur]) {
+        if (st.del) { RR.deleteCustomSlot(st.cur); st.del = 0; sfx('back'); } else { st.del = 1; sfx('menuMove'); }
+      }
+    },
+    draw: function (ctx, st) {
+      var slots = RR.loadCustomSlots(), i, y, sel, s, chk, mini;
+      K.title(ctx, 'LEVEL EDITOR');
+      K.panel(ctx, 40, 56, 250, 258);
+      for (i = 0; i < RR.CUSTOM_SLOTS; i++) {
+        s = slots[i]; y = 70 + i * 58; sel = i === st.cur;
+        if (sel) { ctx.fillStyle = 'rgba(125,255,74,0.16)'; ctx.fillRect(46, y - 6, 238, 50); ctx.fillStyle = GREEN; ctx.fillRect(46, y - 6, 3, 50); }
+        RR.text(ctx, 'SLOT ' + (i + 1), 58, y, 1, DIM, 0);
+        RR.text(ctx, s ? s.name : 'EMPTY', 58, y + 12, 2, sel ? WHITE : DIM, 0, sel ? INK : null);
+        if (s) { chk = RR.checkCustomLevel(s); RR.text(ctx, chk.errors.length ? 'NOT PLAYABLE YET' : 'PLAYABLE - ' + chk.level.spawns.length + ' SPAWNS', 58, y + 30, 1, chk.errors.length ? '#ff8080' : GREEN, 0); }
+        else RR.text(ctx, 'A: START A NEW ARENA', 58, y + 30, 1, DIM, 0);
+      }
+      K.panel(ctx, 306, 56, 294, 258);
+      s = slots[st.cur];
+      if (s) { mini = miniMap(s); ctx.drawImage(mini, 313, 80); RR.text(ctx, RR.THEMES[s.theme] ? s.theme.toUpperCase() + ' THEME' : '', 453, 66, 1, GOLD, 0.5); }
+      else { RR.text(ctx, 'PAINT YOUR OWN ARENA,', 453, 110, 1, WHITE, 0.5); RR.text(ctx, 'TEST IT WITH DUMMIES, THEN PICK IT', 453, 124, 1, WHITE, 0.5); RR.text(ctx, 'UNDER RULES > ARENA IN A MATCH.', 453, 138, 1, WHITE, 0.5); }
+      if (st.del) RR.text(ctx, 'PRESS X AGAIN TO DELETE THIS ARENA', W / 2, 322, 2, '#ff6070', 0.5, INK);
+      K.hint(ctx, 'UP/DOWN: SLOT   A: EDIT   X: DELETE   B: BACK');
+    }
+  };
+  var miniCache = {};
+  function miniMap(def) {
+    var key = def.theme + def.rows.join(''), c, ctx, th = RR.THEMES[def.theme] || RR.THEMES.lab, r, x, ch, col;
+    if (miniCache.key === key) return miniCache.c;
+    c = mk(COLS * 7, ROWS * 7); ctx = c.getContext('2d');
+    ctx.fillStyle = th.sky[0]; ctx.fillRect(0, 0, c.width, c.height);
+    for (r = 0; r < ROWS; r++) for (x = 0; x < COLS; x++) {
+      ch = def.rows[r].charAt(x);
+      col = { '#': th.tile, '=': th.plat, 'I': '#a8dcf8', '^': '#d8d8e8', '~': (th.liquid || ['#ffc040'])[0], '<': '#3c3c48', '>': '#3c3c48', 'B': '#b07a3a', 'F': '#a08060', 'G': '#bfe8ff', 'J': '#ff5060', 'Q': '#ffd24a', 'D': '#8a5a2a', 'P': '#7dff4a', 'W': '#ffffff', 'X': '#e04030', 'T': '#a86bff' }[ch];
+      if (!col) continue;
+      ctx.fillStyle = col; ctx.fillRect(x * 7, r * 7 + (ch === '=' ? 0 : 0), 7, ch === '=' ? 3 : 7);
+    }
+    miniCache = { key: key, c: c };
+    return c;
+  }
+
+  // ---------------------------------------------------------------- the editor
+  var bgC = null, tileC = null, cacheKey = '', cacheVer = -1;
+  function pseudoWorld(ed) {
+    return { tile: function (cx, cy) {
+      if (cx < 0 || cx >= COLS) return TL.SOLID;
+      if (cy < 0 || cy >= ROWS) return TL.EMPTY;
+      return RR.TILE_CHARS[ed.map[cy][cx]] || 0;
+    } };
+  }
+  function rebuild(ed) {
+    var th = RR.THEMES[ed.theme] || RR.THEMES.lab, ctx, cx, cy, w = pseudoWorld(ed);
+    bgC = bgC || mk(W, H); tileC = tileC || mk(W, ROWS * T);
+    if (cacheKey !== ed.theme + ed.name) { RR.paintBackground(bgC.getContext('2d'), { id: 'ed', name: ed.name, theme: ed.theme }, RR.settings.perfMode); cacheKey = ed.theme + ed.name; }
+    ctx = tileC.getContext('2d'); ctx.clearRect(0, 0, W, ROWS * T);
+    for (cy = 0; cy < ROWS; cy++) for (cx = 0; cx < COLS; cx++) if (w.tile(cx, cy)) RR.paintTile(ctx, w, cx, cy, th);
+    cacheVer = ed.ver;
+  }
+  function drawMarker(ctx, ch, x, y, t, i) {
+    if (ch === 'P') { RR.drawFrog(ctx, x + 8, y + 16, { dir: x < W / 2 ? 1 : -1, color: i % RR.COLORS.length, skin: 0, hat: 0, pose: 'idle', t: t + i * 9 }); }
+    else if (ch === 'W') { ctx.fillStyle = '#3a4258'; ctx.fillRect(x + 1, y + 13, 14, 3); ctx.fillStyle = (t >> 4) & 1 ? '#7dff4a' : '#4ad02a'; ctx.fillRect(x + 3, y + 12, 10, 1); RR.text(ctx, 'W', x + 8, y + 3, 1, '#ffffff', 0.5, INK); }
+    else if (ch === 'X') { ctx.fillStyle = '#a02a20'; ctx.fillRect(x + 3, y + 4, 10, 12); ctx.fillStyle = '#e04030'; ctx.fillRect(x + 4, y + 4, 8, 12); ctx.fillStyle = '#ffd24a'; ctx.fillRect(x + 3, y + 8, 10, 2); }
+    else if (ch === 'T') { RR.disc(ctx, x + 8, y + 8, 7, '#a86bff'); RR.disc(ctx, x + 8, y + 8, 4, (t >> 3) & 1 ? '#e0c8ff' : '#2a1a4a'); }
+  }
+  function drawMap(ctx, ed) {
+    var r, c, ch, x, y, k, t = ui.t, n = 0, liq = (RR.THEMES[ed.theme] || {}).liquid || ['#ffc040', '#e8401a'];
+    if (cacheVer !== ed.ver || cacheKey !== ed.theme + ed.name || !tileC) rebuild(ed);
+    ctx.drawImage(bgC, 0, 0);
+    ctx.save(); ctx.translate(0, RR.OY);
+    ctx.drawImage(tileC, 0, 0);
+    for (r = 0; r < ROWS; r++) for (c = 0; c < COLS; c++) {
+      ch = ed.map[r][c]; x = c * T; y = r * T; k = RR.TILE_CHARS[ch];
+      if (k === TL.SPRING) RR.drawSpring(ctx, x, y, 0);
+      else if (k === TL.BOX) RR.drawBox(ctx, x, y, false, t + c * 7);
+      else if (k === TL.DOOR) RR.drawDoor(ctx, x, y, false, 1, ed.map[r - 1] ? ed.map[r - 1][c] !== 'D' : true, ed.map[r + 1] ? ed.map[r + 1][c] !== 'D' : true);
+      else if (k === TL.LAVA) { ctx.fillStyle = liq[1]; ctx.fillRect(x, y + 3, T, T - 3); ctx.fillStyle = liq[0]; ctx.fillRect(x, y + 3, T, 2); }
+      else if (k === TL.FALLP) { ctx.fillStyle = '#a08060'; ctx.fillRect(x, y, T, 5); ctx.fillStyle = '#6a5040'; ctx.fillRect(x + 3, y + 5, 2, 2); ctx.fillRect(x + 11, y + 5, 2, 2); }
+      else if (!k && ch !== '.') drawMarker(ctx, ch, x, y, t, n++);
+    }
+    ctx.restore();
+  }
+  function menuItems(ed) {
+    var arenas = RR.LEVELS;
+    return [
+      { label: 'KEEP EDITING', act: function () { ed.menu = null; } },
+      { label: 'TEST PLAY', act: function () { testPlay(ed); } },
+      { label: 'SAVE TO SLOT ' + (ed.slot + 1), act: function () { save(ed); ed.menu = null; } },
+      { label: 'NAME', value: function () { return ed.name; }, act: function () {
+        ui.textEntry(ed.name, function (txt) { ed.name = txt.replace(/^\s+|\s+$/g, '') || ed.name; ed.dirty = true; ui.go('editor'); }, function () { ui.go('editor'); }, 14, 'NAME YOUR ARENA'); } },
+      { label: 'THEME', value: function () { return ed.theme.toUpperCase(); },
+        left: function () { ed.theme = RR.EDITOR_THEMES[wrap(RR.EDITOR_THEMES.indexOf(ed.theme) - 1, RR.EDITOR_THEMES.length)]; ed.dirty = true; },
+        right: function () { ed.theme = RR.EDITOR_THEMES[wrap(RR.EDITOR_THEMES.indexOf(ed.theme) + 1, RR.EDITOR_THEMES.length)]; ed.dirty = true; } },
+      { label: 'MIRROR PAINT', value: function () { return K.onoff(ed.mirror); }, act: function () { ed.mirror = !ed.mirror; }, left: function () { ed.mirror = !ed.mirror; }, right: function () { ed.mirror = !ed.mirror; } },
+      { label: 'COPY ARENA', value: function () { return arenas[ed.tpl].name; }, left: function () { ed.tpl = wrap(ed.tpl - 1, arenas.length); }, right: function () { ed.tpl = wrap(ed.tpl + 1, arenas.length); },
+        act: function () { ed.map = RR.arenaRows(arenas[ed.tpl].id).map(function (r) { return r.split(''); }); ed.theme = arenas[ed.tpl].theme; ed.ver++; ed.dirty = true; ed.menu = null; say(ed, 'COPIED ' + arenas[ed.tpl].name); } },
+      { label: 'CLEAR MAP', act: function () { ed.map = RR.blankLevelRows().map(function (r) { return r.split(''); }); ed.ver++; ed.dirty = true; ed.menu = null; } },
+      { label: ed.dirty ? 'EXIT WITHOUT SAVING' : 'EXIT', act: function () { if (ed.dirty && !ed.menu.sure) { ed.menu.sure = 1; say(ed, 'UNSAVED CHANGES - SELECT AGAIN TO EXIT'); return; } ui.editor = null; ui.go('editmenu'); } }
+    ];
+  }
+  S.editor = {
+    update: function (st) {
+      var ed = ui.editor, nav, b, cx, cy, items;
+      if (!ed) { ui.go('editmenu'); return; }
+      if (ed.msgT > 0) ed.msgT--;
+      if (ed.menu) {
+        if (I.anyPressed('b') || I.anyPressed('start')) { ed.menu = null; sfx('back'); return; }
+        items = menuItems(ed); ed.menu.cur = Math.min(ed.menu.cur, items.length - 1);
+        if (ed.menu.cur !== items.length - 1) ed.menu.sure = 0;
+        K.listUpdate(ed.menu, items);
+        return;
+      }
+      if (I.anyPressed('start') || I.anyPressed('b')) { ed.menu = { cur: 0, t: 0 }; sfx('confirm'); return; }
+      nav = I.anyNav();
+      if (nav.x) ed.cx = wrap(ed.cx + nav.x, COLS);
+      if (nav.y) ed.cy = wrap(ed.cy + nav.y, ROWS);
+      if (I.anyPressed('lb') || mouse.wheel < 0) { ed.brush = wrap(ed.brush - 1, BRUSHES.length); sfx('menuMove'); }
+      if (I.anyPressed('rb') || mouse.wheel > 0) { ed.brush = wrap(ed.brush + 1, BRUSHES.length); sfx('menuMove'); }
+      mouse.wheel = 0;
+      if (I.anyPressed('y')) { ed.mirror = !ed.mirror; say(ed, 'MIRROR PAINT ' + K.onoff(ed.mirror)); sfx('menuMove'); }
+      if (mouse.moved > 0) {
+        mouse.moved--;
+        cx = Math.floor(mouse.x / T); cy = Math.floor((mouse.y - RR.OY) / T);
+        if (cx >= 0 && cy >= 0 && cx < COLS && cy < ROWS) { ed.cx = cx; ed.cy = cy; if (mouse.btn) mouse.moved = 90; }
+      }
+      b = BRUSHES[ed.brush][0];
+      if (K.anyHeld('a') || mouse.btn === 1) { if (stroke(ed, b)) sfx('menuMove', 1.4); }
+      else if (K.anyHeld('x') || mouse.btn === 2) { if (stroke(ed, '.')) sfx('menuMove', 0.7); }
+      else ed.last = null;
+    },
+    draw: function (ctx) {
+      var ed = ui.editor, x, y, top, items, b, chk, i;
+      if (!ed) return;
+      drawMap(ctx, ed);
+      // cursor (and its mirror)
+      x = ed.cx * T; y = ed.cy * T + RR.OY;
+      if (ed.mirror && ed.cx !== COLS - 1 - ed.cx) { ctx.globalAlpha = 0.45; ctx.fillStyle = WHITE; ctx.fillRect((COLS - 1 - ed.cx) * T, y, T, 1); ctx.fillRect((COLS - 1 - ed.cx) * T, y + T - 1, T, 1); ctx.fillRect((COLS - 1 - ed.cx) * T, y, 1, T); ctx.fillRect((COLS - 1 - ed.cx) * T + T - 1, y, 1, T); ctx.globalAlpha = 1; }
+      ctx.fillStyle = (ui.t & 8) ? WHITE : INK;
+      ctx.fillRect(x - 1, y - 1, T + 2, 2); ctx.fillRect(x - 1, y + T - 1, T + 2, 2); ctx.fillRect(x - 1, y - 1, 2, T + 2); ctx.fillRect(x + T - 1, y - 1, 2, T + 2);
+      if (ed.mirror) { ctx.fillStyle = 'rgba(255,255,255,0.18)'; ctx.fillRect(W / 2, RR.OY, 1, ROWS * T); }
+      // status bar (moves to the top when the cursor is near the bottom)
+      top = ed.cy >= ROWS - 4;
+      y = top ? 0 : H - 22;
+      ctx.fillStyle = 'rgba(10,14,22,0.88)'; ctx.fillRect(0, y, W, 22);
+      b = BRUSHES[ed.brush];
+      ctx.fillStyle = '#202838'; ctx.fillRect(4, y + 3, 16, 16);
+      drawSwatch(ctx, b[0], 4, y + 3, ed);
+      RR.text(ctx, b[1], 26, y + 4, 2, GOLD, 0, INK);
+      RR.text(ctx, 'LB/RB: BRUSH  A: PAINT  X: ERASE  Y: MIRROR ' + K.onoff(ed.mirror) + '  MENU/B: OPTIONS', 26, y + 14, 1, '#c8d4e8', 0);
+      RR.text(ctx, ed.name + (ed.dirty ? ' *' : ''), W - 6, y + 4, 1, WHITE, 1);
+      RR.text(ctx, (ed.cx + 1) + ',' + (ed.cy + 1), W - 6, y + 14, 1, DIM, 1);
+      if (ed.msgT > 0) { i = RR.textWidth(ed.msg, 2) + 16; ctx.fillStyle = 'rgba(10,14,22,0.9)'; ctx.fillRect(W / 2 - i / 2, top ? 30 : H - 50, i, 20); RR.text(ctx, ed.msg, W / 2, (top ? 30 : H - 50) + 5, 2, WHITE, 0.5); }
+      if (ed.menu) {
+        ctx.fillStyle = 'rgba(10,14,22,0.7)'; ctx.fillRect(0, 0, W, H);
+        items = menuItems(ed);
+        K.panel(ctx, 150, 40, 340, 26 + items.length * 22);
+        RR.text(ctx, 'EDITOR', W / 2, 48, 2, GOLD, 0.5, INK);
+        K.listDraw(ctx, ed.menu, items, 166, 70, 22, 2, 308);
+        chk = RR.checkCustomLevel(defOf(ed));
+        y = 40 + 34 + items.length * 22;
+        chk.errors.concat(chk.warnings).slice(0, 3).forEach(function (m, k) { RR.text(ctx, (k < chk.errors.length ? 'X ' : '! ') + m, W / 2, y + k * 11, 1, k < chk.errors.length ? '#ff8080' : '#ffd88a', 0.5, INK); });
+        if (!chk.errors.length && !chk.warnings.length) RR.text(ctx, 'READY TO PLAY', W / 2, y, 1, GREEN, 0.5, INK);
+      }
+    }
+  };
+  function drawSwatch(ctx, ch, x, y, ed) {
+    var k = RR.TILE_CHARS[ch], th = RR.THEMES[ed.theme] || RR.THEMES.lab, liq = th.liquid || ['#ffc040', '#e8401a'];
+    if (k === TL.SPRING) RR.drawSpring(ctx, x, y, 0);
+    else if (k === TL.BOX) RR.drawBox(ctx, x, y, false, ui.t);
+    else if (k === TL.DOOR) RR.drawDoor(ctx, x, y, false, 1, true, true);
+    else if (k === TL.LAVA) { ctx.fillStyle = liq[1]; ctx.fillRect(x, y + 3, T, T - 3); ctx.fillStyle = liq[0]; ctx.fillRect(x, y + 3, T, 2); }
+    else if (k) {
+      ctx.fillStyle = { 1: th.tile, 2: th.plat, 3: '#a8dcf8', 4: '#d8d8e8', 6: '#3c3c48', 7: '#3c3c48', 8: '#b07a3a', 9: '#a08060', 10: '#bfe8ff' }[k] || '#888';
+      ctx.fillRect(x, y + (k === 2 || k === 9 ? 0 : 0), T, k === 2 || k === 9 ? 5 : T);
+      if (k === 4) { ctx.fillStyle = '#ff5060'; ctx.fillRect(x + 2, y + 2, 2, 2); ctx.fillRect(x + 10, y + 2, 2, 2); }
+      if (k === 6 || k === 7) RR.text(ctx, k === 6 ? '<' : '>', x + 8, y + 4, 1, '#ffd24a', 0.5);
+    } else drawMarker(ctx, ch, x, y, ui.t, 0);
+  }
+  RR.EDITOR_BRUSHES = BRUSHES;
+})(typeof window !== 'undefined' ? window : this);
+
+
 /* ---- src/main.js ---- */
 /* RIBBIT RUMBLE - bootstrap: canvas, scaling, fixed-timestep loop, perf overlay */
 (function (root) {
@@ -4279,6 +4620,7 @@
     // in a match: the camera's view of the arena, scaled straight to the screen (sharper than zooming the small buffer)
     if (v) { vw = RR.W / v.cam.z; vh = RR.H / v.cam.z; dctx.drawImage(v.src, v.cam.x - vw / 2, v.cam.y - vh / 2, vw, vh, ox, oy, dw, dh); }
     dctx.drawImage(buf, ox, oy, dw, dh);
+    RR.blitRect = { x: ox, y: oy, w: dw, h: dh };
   }
 
   function overlay() {
