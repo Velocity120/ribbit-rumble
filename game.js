@@ -1,11 +1,11 @@
-/* Ribbit Rumble v1.4.1 - production bundle (17 modules). Original code and assets. */
+/* Ribbit Rumble v1.5.0 - production bundle (17 modules). Original code and assets. */
 
 /* ---- src/core.js ---- */
 /* RIBBIT RUMBLE - core: namespace, constants, utils, storage, settings */
 (function (root) {
   'use strict';
   var RR = root.RR = root.RR || {};
-  RR.VERSION = '1.4.1';
+  RR.VERSION = '1.5.0';
   RR.W = 640; RR.H = 360;            // internal resolution (16:9)
   RR.TILE = 16; RR.COLS = 40; RR.ROWS = 22;
   RR.OY = 4;                          // vertical offset of the playfield on screen
@@ -95,7 +95,15 @@
     'TOP HAT', 'PROPELLER', 'LILY PAD', 'FLOWER', 'HEADBAND', 'MUSHROOM', 'HALO', 'PARTY HAT'];
   RR.NAMES = ['HOPPER', 'CROAKY', 'LILY', 'TAD', 'BOGGS', 'RIBBY', 'SPLASH', 'WARTS', 'JUMPY', 'MOSS', 'PUDDLE', 'NEWT', 'FLY GUY', 'SWAMPY', 'BUBBLES', 'KERMUDGEON'];
   RR.BOT_NAMES = ['BOT BOGUS', 'BOT BLIP', 'BOT GULP', 'BOT ZAP', 'BOT MUCK', 'BOT FIZZ'];
-  RR.DIFFS = ['EASY', 'NORMAL', 'HARD'];
+  // bot levels. The numbers stay as they were saved (0 easy, 1 normal, 2 hard); the two new ones got 3 and 4.
+  // DIFF_ORDER is the order players see them in, weakest first.
+  RR.DIFFS = ['EASY', 'NORMAL', 'HARD', 'EXPERT', 'TADPOLE'];
+  RR.DIFF_ORDER = [4, 0, 1, 2, 3];
+  RR.DIFF_COLORS = ['#7dff4a', '#ffffff', '#ff9a4a', '#ff4060', '#9fe8ff'];
+  RR.DIFF_DESC = ['SLOW TO REACT, MISSES A LOT. GOOD FOR LEARNING.', 'A FAIR FIGHT. AIMS WELL, DODGES SOMETIMES.', 'FAST, ACCURATE AND HARD TO HIT.',
+    'NO MERCY: INSTANT AIM, DODGES ALMOST EVERYTHING.', 'BARELY KNOWS WHICH WAY IS UP. FOR KIDS AND FIRST GAMES.'];
+  RR.diffStep = function (d, dir) { var o = RR.DIFF_ORDER, i = o.indexOf(d); if (i < 0) i = 2; i = (i + dir + o.length) % o.length; return o[i]; };
+  RR.diffRank = function (d) { var i = RR.DIFF_ORDER.indexOf(d); return i < 0 ? 2 : i; };
 })(typeof window !== 'undefined' ? window : this);
 
 
@@ -995,6 +1003,7 @@
   W.ignite = function (p, by) {
     if (p.burn > 0 || this.noDamage) return;
     p.burn = p.dead ? 90 : BURN; p.burnBy = by || null;
+    if (p.dead) this.makeStew(p);
     this.sfx('ignite', p.x); if (!p.dead) this.rumble(p.idx, 0.55, 160);
   };
   W.addFlame = function (x, y) {
@@ -1095,6 +1104,7 @@
     if (p.carry) { p.carry.carriedBy = null; p.carry = null; }
     p.burn = 0; p.netted = false; p.hatOff = false; p.thrownT = 0; p.armor = { head: false, body: false };
     p.fx = { squash: 0, stretch: 0, flip: 0, spawn: 24, turn: 0, hatV: 0, hatY: 0 };
+    p.stew = false; p.stewT = 0;
     this.placePlayer(p, sp);
   };
   W.aliveCount = function () { var n = 0, i; for (i = 0; i < this.players.length; i++) if (!this.players[i].dead) n++; return n; };
@@ -1408,7 +1418,12 @@
     } else { p.ground = false; if (hy < 0) p.vy = 0; }
     if (p.ground) p.rot += (Math.round(p.rot / Math.PI) * Math.PI + Math.PI / 2 - p.rot) * 0.25; else p.rot += p.vx * 0.12 + 0.05;
     t = this.tileAt(p.x + p.w / 2, p.y + p.h - 1);
-    if (t === LAVA) { p.vy = Math.min(p.vy, 0.25); p.vx *= 0.8; if ((p.deadT & 7) === 0) this.addPart(p.x + 5, p.y, 0, -0.6, 20, '#ffb030', 2, 0); }
+    if (t === LAVA) { p.vy = Math.min(p.vy, 0.25); p.vx *= 0.8; if ((p.deadT & 7) === 0) this.addPart(p.x + 5, p.y, 0, -0.6, 20, '#ffb030', 2, 0); if (!p.stew) this.makeStew(p); }
+    if (p.stew) {
+      p.stewT++;
+      if (this.tileAt(p.x + p.w / 2, p.y + p.h - 3) === LAVA) { p.vy = Math.max(p.vy - 0.7, -0.9); p.rot = 0; }
+      if ((p.stewT % 26) === 0 && !RR.settings.perfMode) this.addPart(p.x + p.w / 2 + (this.rand() - 0.5) * 8, p.y - 2, (this.rand() - 0.5) * 0.2, -0.45, 40, '#e8eef8', 3, -0.004, 4);
+    }
   };
   W.touchFalling = function (p) {
     var cy = Math.floor((p.y + p.h + 1) / T), cx, idx;
@@ -1463,6 +1478,15 @@
     this.rumble(p.idx, 1, 280);
     if (killer && killer !== p && killer.idx !== undefined) this.rumble(killer.idx, 0.35, 90);
     this.events.push({ type: 'kill', victim: p.idx, killer: killer ? killer.idx : -1, cause: cause, tick: this.tick });
+    if (cause === 'lava' || cause === 'fire' || p.burn > 0 || (cause === 'sudden' && this.level.theme !== 'sewer')) this.makeStew(p);
+  };
+  // a frog that is cooked (lava, fire, burning, a body that catches fire or drops into lava) turns into a pot of frog stew
+  W.makeStew = function (p) {
+    if (!p.dead || p.stew) return;
+    p.stew = true; p.stewT = 0;
+    this.burst(p.x + p.w / 2, p.y + p.h - 4, 10, { color: '#f0f0f0', speed: 1.6, life: 30, grav: -0.04, size: 3, kind: 4 });
+    this.burst(p.x + p.w / 2, p.y + p.h - 4, 6, { color: '#ffd24a', speed: 2.2, life: 16, grav: 0.1, size: 1 });
+    this.sfx('stew', p.x);
   };
   W.stunPlayer = function (p, ticks, vx, vy, by) {
     if (p.dead || p.carriedBy) return;
@@ -2086,7 +2110,9 @@
   var DIFF = [
     { react: 34, think: 26, slop: 19, dodge: 0.0, derp: 0.012, vert: false, turnLag: 14 },
     { react: 17, think: 14, slop: 11, dodge: 0.3, derp: 0.003, vert: true, turnLag: 6 },
-    { react: 7, think: 8, slop: 8, dodge: 0.75, derp: 0.0, vert: true, turnLag: 2 }
+    { react: 7, think: 8, slop: 8, dodge: 0.75, derp: 0.0, vert: true, turnLag: 2 },
+    { react: 3, think: 5, slop: 4, dodge: 0.95, derp: 0.0, vert: true, turnLag: 0 },          // EXPERT
+    { react: 52, think: 40, slop: 28, dodge: 0.0, derp: 0.03, vert: false, turnLag: 24 }      // TADPOLE
   ];
   RR.BOT_DIFF = DIFF;
 
@@ -2123,7 +2149,7 @@
     for (i = 0; i < world.items.length; i++) {
       o = world.items[i];
       if (o.fuse > 0 && o.held !== p && RR.dist(px, py, o.x, o.y) < 78) threat = o;
-      if (o.def.kind === 'mine' && o.armed && !o.held && o.armT > 20 && RR.dist(px, py, o.x, o.y) < 40 && p.diff > 0) threat = o;
+      if (o.def.kind === 'mine' && o.armed && !o.held && o.armT > 20 && RR.dist(px, py, o.x, o.y) < 40 && p.diff > 0 && p.diff !== 4) threat = o;
     }
 
     // ---- choose a goal
@@ -3101,6 +3127,34 @@
     ctx.fillStyle = '#ff9a2a'; ctx.fillRect(tip.x + 1, r - Math.floor(s / 2), s + 1, s);
     ctx.fillStyle = '#fff6a0'; ctx.fillRect(tip.x + 1, r - 1, s, 2); ctx.fillRect(tip.x + 1 + Math.floor(s / 2), r - Math.floor(s / 2) - 1, 1, s + 2);
   }
+  // frog stew in a little iron pot (cx = centre, by = bottom). o: { color, t (ticks), age (ticks since it became stew), tilt }
+  RR.drawStew = function (ctx, cx, by, o) {
+    var c = RR.COLORS[o.color % RR.COLORS.length], t = o.t || 0, k, b, x, y;
+    ctx.save(); ctx.translate(Math.round(cx), Math.round(by)); if (o.tilt) ctx.rotate(o.tilt);
+    // pop in with a little bounce when the frog has just been cooked
+    if (o.age < 10) { k = 0.4 + o.age * 0.075; ctx.scale(k + (o.age > 6 ? 0.1 : 0), k + (o.age > 6 ? 0.1 : 0)); }
+    // pot: outline, iron body, shine, handles, feet
+    ctx.fillStyle = OL; ctx.fillRect(-9, -12, 18, 3); ctx.fillRect(-8, -10, 16, 10); ctx.fillRect(-11, -9, 4, 4); ctx.fillRect(7, -9, 4, 4); ctx.fillRect(-7, -1, 3, 2); ctx.fillRect(4, -1, 3, 2);
+    ctx.fillStyle = '#3a3a48'; ctx.fillRect(-7, -9, 14, 8); ctx.fillStyle = '#4c4c5c'; ctx.fillRect(-8, -11, 16, 1);
+    ctx.fillStyle = '#6a6a7e'; ctx.fillRect(-5, -8, 1, 5); ctx.fillRect(-4, -8, 1, 1); ctx.fillStyle = '#26262e'; ctx.fillRect(-7, -3, 14, 2);
+    ctx.fillStyle = '#4c4c5c'; ctx.fillRect(-10, -8, 2, 2); ctx.fillRect(8, -8, 2, 2);
+    // the stew, in the frog's own colours, bubbling
+    ctx.fillStyle = c.dark; ctx.fillRect(-7, -12, 14, 2); ctx.fillStyle = c.body; ctx.fillRect(-6, -12, 3, 1); ctx.fillRect(1, -12, 4, 1);
+    ctx.fillStyle = '#ff9a2a'; ctx.fillRect(-2, -12, 2, 1); ctx.fillStyle = '#f4e8c0'; ctx.fillRect(4, -11, 1, 1);
+    b = (t % 36); if (b < 24) { x = ((Math.floor(t / 36) * 5) % 10) - 5; k = Math.floor(b / 8); ctx.fillStyle = c.light; ctx.fillRect(x, -13 - k, 1 + k, 1 + k); }
+    // what is left of the frog: two eyes bobbing on top and a foot sticking out
+    y = -14 + (Math.floor(t / 20) % 2);
+    ctx.fillStyle = OL; ctx.fillRect(-5, y - 1, 4, 4); ctx.fillRect(0, y, 4, 4);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(-4, y, 2, 2); ctx.fillRect(1, y + 1, 2, 2);
+    ctx.fillStyle = OL; ctx.fillRect(-3, y + 1, 1, 1); ctx.fillRect(1, y + 1, 1, 1);
+    k = (Math.floor(t / 45) % 2);
+    ctx.fillStyle = OL; ctx.fillRect(5, -17 + k, 3, 6); ctx.fillRect(5, -19 + k, 5, 3);
+    ctx.fillStyle = c.body; ctx.fillRect(6, -16 + k, 1, 4); ctx.fillStyle = c.dark; ctx.fillRect(6, -18 + k, 3, 1);
+    // steam
+    for (k = 0; k < 3; k++) { b = ((t + k * 17) % 50) / 50; ctx.globalAlpha = (1 - b) * 0.55; ctx.fillStyle = '#e8eef8'; ctx.fillRect(Math.round(-4 + k * 4 + Math.sin(t * 0.08 + k * 2) * 2), Math.round(-16 - b * 14), 2, 2); }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  };
   var HELMET = [[-6, -4, 13, 5, '#7a8a5a'], [-5, -6, 11, 2, '#9aaa6a'], [-7, 0, 15, 2, '#4a5a3a'], [-3, -5, 2, 2, '#c8d89a'], [2, -3, 1, 1, '#4a5a3a'], [-1, -2, 1, 1, '#4a5a3a']];
   function hatRects(h) { return typeof h === 'number' ? HATS[h] : (h && h.rects ? h.rects : null); }
   function hatOutline(h) { return typeof h === 'number' ? (h !== 3 && h !== 6 && h !== 15) : true; }
@@ -3320,6 +3374,11 @@
   function drawPlayer(ctx, w, p, showTag) {
     var c = RR.COLORS[p.color % RR.COLORS.length], cx = p.x + p.w / 2, fy = p.y + p.h, it = p.held, f = p.fx || {}, pop = 0, k;
     // pop in when a round starts: grow from nothing, overshoot, settle
+    if (p.dead && p.stew) {
+      RR.drawStew(ctx, cx, fy, { color: p.color, t: w.tick + p.idx * 13, age: p.stewT, tilt: p.ground ? 0 : RR.clamp(p.vx * 0.06, -0.4, 0.4) });
+      if (p.stewT < 70) RR.text(ctx, 'FROG STEW!', cx, p.y - 26 - Math.min(10, p.stewT / 3), 1, '#ffd24a', 0.5, '#141a24');
+      return;
+    }
     if (f.spawn > 0 && !p.dead) { k = 24 - f.spawn; pop = k < 8 ? Math.max(0.05, k / 8) : 1 + Math.sin((k - 8) / 16 * Math.PI * 2) * 0.14 * (f.spawn / 16); }
     RR.drawFrog(ctx, cx, fy, { squash: p.dead ? 0 : f.squash, stretch: p.dead ? 0 : f.stretch, flip: p.dead ? 0 : f.flip, flipDir: f.flipDir, hatY: f.hatY, pop: pop, skid: f.turn > 0 && p.ground,
       recoil: p.fireT > 0 ? p.fireT / 6 : 0, flash: p.fireT >= 3 ? (p.fireT - 2) / 4 : 0, dir: p.face, color: p.color, skin: p.skin, hat: p.hatOff ? 0 : p.hat, pose: pose(p), t: p.anim + p.idx * 37,
@@ -3701,6 +3760,8 @@
       for (i = 0; i < 4; i++) { tone('sawtooth', 600 * p, 470 * p, 0.022, 0.3, 0.17 + i * 0.024); tone('square', 300 * p, 235 * p, 0.022, 0.12, 0.17 + i * 0.024); }
       noise(0.12, 0.08, 1400 * p, 'bandpass'); noise(0.1, 0.08, 1900 * p, 'bandpass', 0.17);
     },
+    // soup's ready: three bubbly blubs and a little bell
+    stew: function () { var i; for (i = 0; i < 3; i++) tone('sine', 200 + i * 70, 520 + i * 110, 0.08, 0.3, i * 0.09); noise(0.05, 0.08, 900, 'bandpass', 0.05); tone('triangle', 1320, 1320, 0.32, 0.14, 0.32); tone('triangle', 1980, 1980, 0.22, 0.06, 0.32); },
     pickup: function () { tone('triangle', 520, 880, 0.08, 0.22); tone('triangle', 880, 1320, 0.07, 0.16, 0.06); },
     throw: function () { noise(0.1, 0.16, 1800, 'bandpass', 0, null, 4000); },
     empty: function () { tone('square', 1500, 1200, 0.025, 0.12); },
@@ -3953,7 +4014,7 @@
 
   var MAIN = [
     { label: 'PLAY', act: function () { ui.go('lobby'); } },
-    { label: 'QUICK MATCH', act: function () { ui.quick(); } },
+    { label: 'QUICK MATCH', act: function () { ui.go('botlevel'); } },
     { label: 'ARCADE', act: function () { ui.go('arcade'); } },
     { label: 'TRAINING', act: function () { ui.training(); } },
     { label: 'LEVEL EDITOR', act: function () { ui.go('editmenu'); } },
@@ -3993,7 +4054,7 @@
       { label: 'ARENA', value: function () { var all = RR.allLevels(); if (r.arena >= all.length) r.arena = -1; return r.arena < 0 ? 'RANDOM ROTATION' : (all[r.arena].custom ? 'MY: ' : '') + all[r.arena].name; }, left: function () { r.arena = wrap(r.arena + 1 - 1, RR.allLevels().length + 1) - 1; saveRules(); }, right: function () { r.arena = wrap(r.arena + 1 + 1, RR.allLevels().length + 1) - 1; saveRules(); } },
       { label: 'ROUND TIME', value: function () { return TIMES[r.time] ? TIMES[r.time] + ' SEC, THEN SUDDEN DEATH' : 'UNLIMITED'; }, left: cyc('time', TIMES.length, -1), right: cyc('time', TIMES.length, 1) },
       { label: 'WEAPONS', value: function () { return sets[r.weapons]; }, left: cyc('weapons', sets.length, -1), right: cyc('weapons', sets.length, 1) },
-      { label: 'BOT LEVEL', value: function () { return RR.DIFFS[r.diff]; }, left: cyc('diff', 3, -1), right: cyc('diff', 3, 1) },
+      { label: 'BOT LEVEL', value: function () { return RR.DIFFS[r.diff] || 'NORMAL'; }, left: function () { r.diff = RR.diffStep(r.diff, -1); saveRules(); }, right: function () { r.diff = RR.diffStep(r.diff, 1); saveRules(); } },
       { label: 'START MATCH!', act: function () { ui.startMatch(ui.matchCfg(ui.lobby.toPlayers()), 'lobby'); } }];
   })();
   var PAUSE = [
@@ -4009,7 +4070,40 @@
   ui.quitMatch = quitMatch;
 
   var FIELDS = ['profile', 'name', 'color', 'skin', 'hat'];
+  // 1..5 little frog-head pips showing how tough a bot level is
+  function diffStars(ctx, cx, y, d) {
+    var n = RR.diffRank(d) + 1, k, x0 = Math.round(cx - 5 * 5 + 1);
+    for (k = 0; k < 5; k++) { ctx.fillStyle = INK; ctx.fillRect(x0 + k * 10 - 1, y - 1, 8, 6); ctx.fillStyle = k < n ? (RR.DIFF_COLORS[d] || WHITE) : '#3a4258'; ctx.fillRect(x0 + k * 10, y, 6, 4); if (k < n) { ctx.fillStyle = INK; ctx.fillRect(x0 + k * 10 + 1, y + 1, 1, 1); ctx.fillRect(x0 + k * 10 + 4, y + 1, 1, 1); } }
+  }
   var SCREENS = {
+    // QUICK MATCH: you against three bots - pick how tough they are first (remembered for next time)
+    botlevel: {
+      update: function (st) {
+        var nav = I.anyNav(), o = RR.DIFF_ORDER, a;
+        if (!st.init) { st.cur = Math.max(0, o.indexOf(ui.rules.diff)); st.init = true; }
+        if (I.anyPressed('b')) { sfx('back'); ui.go('main'); return; }
+        if (nav.y || nav.x) { st.cur = wrap(st.cur + (nav.y || nav.x), o.length); sfx('menuMove'); }
+        a = I.anyPressed('a') || I.anyPressed('start');
+        if (a) { ui.lead = a; ui.rules.diff = o[st.cur]; saveRules(); sfx('confirm'); ui.quick(); }
+      },
+      draw: function (ctx, st) {
+        var o = RR.DIFF_ORDER, i, d, y, sel, col;
+        title(ctx, 'BOT LEVEL'); panel(ctx, 60, 52, 520, 262);
+        for (i = 0; i < o.length; i++) {
+          d = o[i]; y = 68 + i * 34; sel = i === st.cur; col = RR.DIFF_COLORS[d];
+          if (sel) { ctx.fillStyle = 'rgba(125,255,74,0.14)'; ctx.fillRect(74, y - 6, 300, 32); ctx.fillStyle = col; ctx.fillRect(74, y - 6, 3, 32); }
+          RR.text(ctx, RR.DIFFS[d], 86, y, 2, sel ? col : DIM, 0);
+          diffStars(ctx, 320, y + 2, d);
+          if (sel) RR.text(ctx, RR.DIFF_DESC[d], 86, y + 15, 1, WHITE, 0);
+        }
+        // the three rivals, looking as fierce as the level
+        d = o[st.cur];
+        for (i = 0; i < 3; i++) bigFrog(ctx, 430 + i * 50, 250 - (i === 1 ? 14 : 0), 3, { dir: -1, color: i + 1, skin: i + 1, hat: [4, 7, 2][i], pose: RR.diffRank(d) >= 3 && ((ui.t + i * 17) % 40) < 12 ? 'jump' : 'idle', t: ui.t + i * 30,
+          item: RR.diffRank(d) >= 2 ? RR.WEAPONS[['revolver', 'shotgun', 'pistol'][i]] || null : null, croak: RR.diffRank(d) === 0 && ((ui.t + i * 40) % 120) < 28 ? Math.sin(((ui.t + i * 40) % 120) / 28 * Math.PI) : 0 });
+        RR.text(ctx, 'YOU VS 3 BOTS', 480, 268, 2, GOLD, 0.5, INK);
+        hint(ctx, 'UP/DOWN: CHOOSE LEVEL   A: START   B: BACK        (ALSO IN RULES AND IN THE LOBBY WITH LB/RB)');
+      }
+    },
     boot: {
       update: function () { var d = I.anyPressed('a') || I.anyPressed('start'); if (d) { ui.lead = d; RR.audio.unlock(); sfx('confirm'); ui.go('main'); } },
       draw: function (ctx) {
@@ -4060,7 +4154,7 @@
           }
           if (I.pressed(id, 'x')) { if (L.addBot() >= 0) sfx('join', 0.7); }
           if (I.pressed(id, 'y')) { if (L.removeBot() >= 0) sfx('back'); }
-          if (I.pressed(id, 'lb') || I.pressed(id, 'rb')) { ui.rules.diff = wrap(ui.rules.diff + (I.pressed(id, 'lb') ? -1 : 1), 3); saveRules(); sfx('menuMove'); }
+          if (I.pressed(id, 'lb') || I.pressed(id, 'rb')) { ui.rules.diff = RR.diffStep(ui.rules.diff, I.pressed(id, 'lb') ? -1 : 1); saveRules(); sfx('menuMove'); }
         }
       },
       draw: function (ctx) {
@@ -4084,7 +4178,7 @@
           bigFrog(ctx, x + cw / 2, 168, 5, { dir: 1, color: s.color, skin: s.skin, hat: s.hat === RR.CUSTOM_HAT ? RR.profileHat(RR.profileById(s.profile)) : s.hat, pose: s.ready && s.kind === 'human' && (ui.t % 50) < 14 ? 'jump' : 'idle', t: ui.t + i * 40,
             croak: s.ready && (ui.t + i * 30) % 120 < 28 ? Math.sin(((ui.t + i * 30) % 120) / 28 * Math.PI) : 0 });
           if (s.kind === 'bot') {
-            RR.text(ctx, RR.BOT_NAMES[0].substr(0, 3) + ' ' + RR.DIFFS[L.botDiff], x + cw / 2, 192, 2, WHITE, 0.5, INK);
+            RR.text(ctx, '< ' + RR.DIFFS[L.botDiff] + ' >', x + cw / 2, 190, 2, RR.DIFF_COLORS[L.botDiff] || WHITE, 0.5, INK); diffStars(ctx, x + cw / 2, 204, L.botDiff);
             RR.text(ctx, 'LB / RB: BOT LEVEL', x + cw / 2, 214, 1, DIM, 0.5); RR.text(ctx, 'Y: REMOVE BOT', x + cw / 2, 226, 1, DIM, 0.5);
             RR.text(ctx, 'READY', x + cw / 2, 282, 3, GREEN, 0.5, INK);
             continue;
