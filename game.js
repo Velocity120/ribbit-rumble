@@ -1,11 +1,11 @@
-/* Ribbit Rumble v1.2.0 - production bundle (17 modules). Original code and assets. */
+/* Ribbit Rumble v1.2.1 - production bundle (17 modules). Original code and assets. */
 
 /* ---- src/core.js ---- */
 /* RIBBIT RUMBLE - core: namespace, constants, utils, storage, settings */
 (function (root) {
   'use strict';
   var RR = root.RR = root.RR || {};
-  RR.VERSION = '1.2.0';
+  RR.VERSION = '1.2.1';
   RR.W = 640; RR.H = 360;            // internal resolution (16:9)
   RR.TILE = 16; RR.COLS = 40; RR.ROWS = 22;
   RR.OY = 4;                          // vertical offset of the playfield on screen
@@ -3789,15 +3789,20 @@
       }
     },
     main: {
-      update: function (st) { listUpdate(st, MAIN); },
+      // B on the title screen: the frogs croak (there is nothing to go back to)
+      update: function (st) {
+        if (st.croak > 0) st.croak--;
+        if (I.anyPressed('b')) { st.croak = 28; st.who = (st.who || 0) ^ 1; RR.audio.unlock(); sfx('croak', 0.75 + Math.random() * 0.6); }
+        listUpdate(st, MAIN);
+      },
       draw: function (ctx, st) {
-        var s = RR.loadStats();
+        var s = RR.loadStats(), cr = st.croak > 0 ? Math.sin((28 - st.croak) / 28 * Math.PI) : 0;
         logo(ctx, 14);
         panel(ctx, W / 2 - 110, 126, 220, 212);
         listDraw(ctx, st, MAIN, W / 2 - 96, 134, 19, 2, 192);
-        bigFrog(ctx, 96, 306, 5, { dir: 1, color: 0, skin: 0, hat: 1, pose: 'idle', t: ui.t, item: RR.WEAPONS.revolver });
-        bigFrog(ctx, 544, 306, 5, { dir: -1, color: 4, skin: 3, hat: 5, pose: 'idle', t: ui.t + 50, item: RR.WEAPONS.banana });
-        hint(ctx, 'D-PAD / STICK: MOVE    A: SELECT        MATCHES PLAYED ' + s.matches + '   TOTAL KOS ' + s.kos);
+        bigFrog(ctx, 96, 306, 5, { dir: 1, color: 0, skin: 0, hat: 1, pose: 'idle', t: ui.t, item: RR.WEAPONS.revolver, croak: st.who ? 0 : cr });
+        bigFrog(ctx, 544, 306, 5, { dir: -1, color: 4, skin: 3, hat: 5, pose: 'idle', t: ui.t + 50, item: RR.WEAPONS.banana, croak: st.who ? cr : 0 });
+        hint(ctx, 'D-PAD / STICK: MOVE    A: SELECT    B: CROAK!        MATCHES PLAYED ' + s.matches + '   TOTAL KOS ' + s.kos);
       }
     },
     lobby: {
