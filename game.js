@@ -1,11 +1,11 @@
-/* Ribbit Rumble v1.0.0 - production bundle (13 modules). Original code and assets. */
+/* Ribbit Rumble v1.0.0 - production bundle (16 modules). Original code and assets. */
 
 /* ---- src/core.js ---- */
 /* RIBBIT RUMBLE - core: namespace, constants, utils, storage, settings */
 (function (root) {
   'use strict';
   var RR = root.RR = root.RR || {};
-  RR.VERSION = '1.1.0';
+  RR.VERSION = '1.2.0';
   RR.W = 640; RR.H = 360;            // internal resolution (16:9)
   RR.TILE = 16; RR.COLS = 40; RR.ROWS = 22;
   RR.OY = 4;                          // vertical offset of the playfield on screen
@@ -90,10 +90,147 @@
     { name: 'STONE',  body: '#b9c2d0', dark: '#5a6478', light: '#f1f4f8' }
   ];
   RR.SKINS = ['TREE FROG', 'TOAD', 'DART FROG', 'BULLFROG'];
-  RR.HATS = ['NONE', 'COWBOY', 'CROWN', 'SPACE HELMET', 'PIRATE', 'WIZARD', 'SHADES', 'VIKING', 'CHEF'];
+  RR.HATS = ['NONE', 'COWBOY', 'CROWN', 'SPACE HELMET', 'PIRATE', 'WIZARD', 'SHADES', 'VIKING', 'CHEF',
+    'TOP HAT', 'PROPELLER', 'LILY PAD', 'FLOWER', 'HEADBAND', 'MUSHROOM', 'HALO', 'PARTY HAT'];
   RR.NAMES = ['HOPPER', 'CROAKY', 'LILY', 'TAD', 'BOGGS', 'RIBBY', 'SPLASH', 'WARTS', 'JUMPY', 'MOSS', 'PUDDLE', 'NEWT', 'FLY GUY', 'SWAMPY', 'BUBBLES', 'KERMUDGEON'];
   RR.BOT_NAMES = ['BOT BOGUS', 'BOT BLIP', 'BOT GULP', 'BOT ZAP', 'BOT MUCK', 'BOT FIZZ'];
   RR.DIFFS = ['EASY', 'NORMAL', 'HARD'];
+})(typeof window !== 'undefined' ? window : this);
+
+
+/* ---- src/profiles.js ---- */
+/* RIBBIT RUMBLE - player profiles, lifetime stats, hat unlocks and hand-drawn hats (headless) */
+(function (root) {
+  'use strict';
+  var RR = root.RR;
+  var PKEY = 'ribbit-rumble-profiles-v1', MAXP = 8;
+  RR.HAT_PALETTE_SIZE = 12;
+  RR.CUSTOM_HAT = 99;            // lobby value meaning "this profile's own drawn hat"
+  RR.NAME_CHARS = ' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-!';
+  RR.NAME_MAX = 8;
+
+  // a hand-drawn hat: grid[row][col] holds palette indexes (0 = empty); anchored like the built-in hats
+  RR.HAT_PALETTE = [null, '#141a24', '#ffffff', '#ff4f7b', '#ffc830', '#5fd23c', '#3fb4ff', '#a86bff', '#ff8a3c', '#8a5a2a', '#b9c2d0', '#ff5060'];
+  RR.HAT_W = 14; RR.HAT_H = 10;
+  RR.customHat = function (grid) {
+    var out = [], r, c, v, run;
+    if (!grid) return null;
+    for (r = 0; r < RR.HAT_H; r++) for (c = 0; c < RR.HAT_W; c++) {
+      v = grid[r] ? grid[r][c] : 0;
+      if (!v) continue;
+      run = 1; while (c + run < RR.HAT_W && grid[r][c + run] === v) run++;
+      out.push([c - 7, r - RR.HAT_H, run, 1, RR.HAT_PALETTE[v] || '#ffffff']); c += run - 1;
+    }
+    return out.length ? { rects: out, custom: true } : null;
+  };
+
+  // hats 0..8 are free; the rest are earned. stat keys come from RR.lifetime()
+  RR.HAT_UNLOCKS = {
+    9:  { stat: 'matches', n: 3,   text: 'PLAY 3 MATCHES' },
+    10: { stat: 'kos',     n: 50,  text: 'SCORE 50 KOS' },
+    11: { stat: 'rounds',  n: 25,  text: 'PLAY 25 ROUNDS' },
+    12: { stat: 'croaks',  n: 100, text: 'CROAK 100 TIMES' },
+    13: { stat: 'throws',  n: 50,  text: 'THROW 50 THINGS' },
+    14: { stat: 'wins',    n: 5,   text: 'WIN 5 MATCHES' },
+    15: { stat: 'golds',   n: 3,   text: 'EARN 3 GOLD MEDALS IN ARCADE' },
+    16: { stat: 'matches', n: 20,  text: 'PLAY 20 MATCHES' }
+  };
+
+  // lifetime totals across everyone who played on this machine (drives unlocks)
+  RR.lifetime = function () {
+    var s = RR.loadStats(), k, wins = 0, golds = 0, m = RR.loadMedals();
+    for (k in s.wins) wins += s.wins[k];
+    for (k in m) if (m[k] === 3) golds++;
+    return { matches: s.matches || 0, rounds: s.rounds || 0, kos: s.kos || 0, croaks: s.croaks || 0, throws: s.throws || 0, wins: wins, golds: golds };
+  };
+  RR.hatUnlocked = function (h, totals) {
+    var u = RR.HAT_UNLOCKS[h];
+    if (h === RR.CUSTOM_HAT || !u) return true;
+    totals = totals || RR.lifetime();
+    return (totals[u.stat] || 0) >= u.n;
+  };
+  RR.hatProgress = function (h, totals) {
+    var u = RR.HAT_UNLOCKS[h];
+    if (!u) return null;
+    totals = totals || RR.lifetime();
+    return { have: Math.min(u.n, totals[u.stat] || 0), need: u.n, text: u.text };
+  };
+
+  // arcade medals: { challengeId: 0 none | 1 bronze | 2 silver | 3 gold }, best times in seconds
+  var MKEY = 'ribbit-rumble-medals-v1';
+  RR.loadMedals = function () { return RR.storage.get(MKEY, {}) || {}; };
+  RR.loadBestTimes = function () { return RR.storage.get(MKEY + '-times', {}) || {}; };
+  RR.recordMedal = function (id, medal, secs) {
+    var m = RR.loadMedals(), t = RR.loadBestTimes(), better = false;
+    if (medal > (m[id] || 0)) { m[id] = medal; better = true; RR.storage.set(MKEY, m); }
+    if (!(t[id] > 0) || secs < t[id]) { t[id] = secs; RR.storage.set(MKEY + '-times', t); }
+    return better;
+  };
+
+  // ---------------------------------------------------------------- profiles
+  function blankGrid() { var g = [], r, c, row; for (r = 0; r < RR.HAT_H; r++) { row = []; for (c = 0; c < RR.HAT_W; c++) row.push(0); g.push(row); } return g; }
+  RR.blankHatGrid = blankGrid;
+  RR.cleanName = function (s) {
+    s = String(s || '').toUpperCase().replace(/[^A-Z0-9 \-!]/g, '').replace(/^\s+|\s+$/g, '').substr(0, RR.NAME_MAX);
+    return s || 'FROG';
+  };
+  function sane(p, i) {
+    var st = p && p.stats || {}, g = p && p.hatGrid, r, c, ok = true;
+    if (g) {
+      if (!(g.length === RR.HAT_H)) ok = false;
+      else for (r = 0; r < RR.HAT_H && ok; r++) { if (!g[r] || g[r].length !== RR.HAT_W) { ok = false; break; } for (c = 0; c < RR.HAT_W; c++) if (typeof g[r][c] !== 'number' || g[r][c] < 0 || g[r][c] >= RR.HAT_PALETTE_SIZE) g[r][c] = 0; }
+    }
+    return { id: (p && typeof p.id === 'number') ? p.id : Date.now() + i, name: RR.cleanName(p && p.name), color: (p && p.color | 0) % RR.COLORS.length, skin: (p && p.skin | 0) % RR.SKINS.length,
+      hat: p && typeof p.hat === 'number' ? p.hat : 0, hatGrid: ok && g ? g : null,
+      stats: { matches: st.matches | 0, wins: st.wins | 0, rounds: st.rounds | 0, kos: st.kos | 0, deaths: st.deaths | 0, croaks: st.croaks | 0 } };
+  }
+  RR.loadProfiles = function () {
+    var raw = RR.storage.get(PKEY, []), out = [], i;
+    if (!raw || typeof raw.length !== 'number') raw = [];
+    for (i = 0; i < raw.length && out.length < MAXP; i++) out.push(sane(raw[i], i));
+    return out;
+  };
+  RR.saveProfiles = function (list) { RR.storage.set(PKEY, list.slice(0, MAXP)); };
+  RR.MAX_PROFILES = MAXP;
+  RR.addProfile = function (name) {
+    var list = RR.loadProfiles(), p;
+    if (list.length >= MAXP) return null;
+    p = sane({ id: Date.now() + list.length, name: name, color: list.length % RR.COLORS.length, skin: 0, hat: 0 }, 0);
+    list.push(p); RR.saveProfiles(list);
+    return p;
+  };
+  RR.profileById = function (id, list) {
+    list = list || RR.loadProfiles();
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  };
+  RR.updateProfile = function (id, fn) {
+    var list = RR.loadProfiles(), p = RR.profileById(id, list);
+    if (!p) return null;
+    fn(p); RR.saveProfiles(list);
+    return p;
+  };
+  RR.deleteProfile = function (id) { RR.saveProfiles(RR.loadProfiles().filter(function (p) { return p.id !== id; })); };
+  // the drawn hat as a renderable object (or null if blank)
+  RR.profileHat = function (p) { return p && p.hatGrid ? RR.customHat(p.hatGrid) : null; };
+
+  // after a match: fold everyone's numbers into the lifetime stats and their profiles
+  RR.recordMatch = function (match) {
+    var s = RR.loadStats(), i, pl, st, list = RR.loadProfiles(), prof, nm;
+    s.matches = (s.matches || 0) + 1; s.rounds = (s.rounds || 0) + match.totalRounds;
+    for (i = 0; i < match.n; i++) {
+      st = match.stats[i]; pl = match.cfg.players[i];
+      s.kos = (s.kos || 0) + st.kills;
+      if (!pl.bot) { s.croaks = (s.croaks || 0) + st.croaks; s.throws = (s.throws || 0) + st.throws; }
+      if (pl.profile !== undefined && pl.profile !== null && (prof = RR.profileById(pl.profile, list))) {
+        prof.stats.matches++; prof.stats.rounds += match.totalRounds; prof.stats.kos += st.kills; prof.stats.deaths += st.deaths; prof.stats.croaks += st.croaks;
+        if (i === match.matchWinner) prof.stats.wins++;
+      }
+    }
+    if (match.matchWinner >= 0) { nm = match.cfg.players[match.matchWinner].name; s.wins = s.wins || {}; s.wins[nm] = (s.wins[nm] || 0) + 1; }
+    RR.saveStats(s); RR.saveProfiles(list);
+    return s;
+  };
 })(typeof window !== 'undefined' ? window : this);
 
 
@@ -455,7 +592,75 @@
       '.=====......BB......',
       '............BB...X..',
       '.P......^^..BB..####',
-      S, S, S] }
+      S, S, S] },
+    // v1.2 arenas: glass you can shoot through, springs, doors that swing open, item boxes to bump
+    { id: 'glasshouse', name: 'GLASSHOUSE', theme: 'lab', rows: [
+      S,
+      '#...................',
+      '#...................',
+      '#...................',
+      '#..W.........W......',
+      '#=====......=====...',
+      '#...................',
+      '#.P.......G.........',
+      '######....G....Q....',
+      '#.........G.........',
+      '#.....W...D.........',
+      '#...=====.D...J.....',
+      '#.....##########....',
+      '#...................',
+      '#..Q..........W.....',
+      '#.........GGG=====..',
+      '#.....===...........',
+      '#........D..........',
+      '#.P......D...P...X..',
+      '####J###############',
+      S, S] },
+    { id: 'bayou', name: 'BOING BAYOU', theme: 'jungle', rows: [
+      S,
+      '#...................',
+      '#....Q.........Q....',
+      '#...................',
+      '#..W..........W.....',
+      '#=====......=====...',
+      '#...................',
+      '#.P.................',
+      '#####.....=======...',
+      '#...................',
+      '#.......Q...........',
+      '#...W...............',
+      '#..====.......J.....',
+      '#.............#.....',
+      '#.P...........#..W..',
+      '######..J#....=====.',
+      '#...................',
+      '#...........P.......',
+      '#.......W..=====....',
+      '#####J##=======.....',
+      '#####~~~~~~~~~~~~~~~',
+      S] },
+    { id: 'tinder', name: 'TINDER TOWN', theme: 'market', rows: [
+      S,
+      '#...................',
+      '#...................',
+      '#...................',
+      '#..W.......BBB......',
+      '#=====.....===......',
+      '#..............W....',
+      '#.P....D.....=====..',
+      '#####..D...BB.......',
+      '#..#####...BB.P.....',
+      '#..........=====....',
+      '#...................',
+      '#.W.....Q...........',
+      '#====........BBB....',
+      '#.........D..BBB....',
+      '#.....X...D..===....',
+      '#...#######.........',
+      '#................W..',
+      '#.P.BB.......=====..',
+      '##########J#########',
+      S, S] }
   ];
 
   var CH = { '#': 1, '=': 2, 'I': 3, '^': 4, '~': 5, '<': 6, '>': 7, 'B': 8, 'F': 9, 'G': 10, 'J': 11, 'Q': 12, 'D': 14 };
@@ -474,7 +679,7 @@
     var COLS = RR.COLS, ROWS = RR.ROWS, T = RR.TILE;
     var grid = new Array(COLS * ROWS), r, c, row, ch, i;
     var L = { id: def.id, name: def.name, theme: def.theme, gravity: def.gravity || 1, grid: grid,
-      spawns: [], pads: [], barrels: [], teles: [], movers: [], problems: [] };
+      spawns: [], pads: [], barrels: [], teles: [], movers: [], targets: [], goals: [], dummies: [], problems: [] };
     var left = [], right = [];
     for (r = 0; r < ROWS; r++) {
       row = def.rows[r] || '';
@@ -488,6 +693,9 @@
         else if (ch === 'W') L.pads.push({ cx: c, cy: r, x: c * T + T / 2, y: (r + 1) * T });
         else if (ch === 'X') L.barrels.push({ cx: c, cy: r, x: c * T + T / 2, y: (r + 1) * T });
         else if (ch === 'T') L.teles.push({ cx: c, cy: r, x: c * T + T / 2, y: r * T + T / 2 });
+        else if (ch === 'O') L.targets.push({ cx: c, cy: r, x: c * T + T / 2, y: (r + 1) * T });
+        else if (ch === 'Z') L.goals.push({ cx: c, cy: r, x: c * T + T / 2, y: (r + 1) * T });
+        else if (ch === 'U') L.dummies.push({ cx: c, cy: r, x: c * T + T / 2, y: (r + 1) * T });
       }
     }
     // alternate left/right spawns so 2-player matches start on opposite sides
@@ -507,10 +715,14 @@
   };
 
   RR.LEVELS = RR.LEVEL_DEFS.map(RR.buildLevel);
+  RR.CUSTOM_LEVELS = [];   // filled from the level editor's saved slots
   RR.levelById = function (id) {
-    for (var i = 0; i < RR.LEVELS.length; i++) if (RR.LEVELS[i].id === id) return RR.LEVELS[i];
+    var i;
+    for (i = 0; i < RR.LEVELS.length; i++) if (RR.LEVELS[i].id === id) return RR.LEVELS[i];
+    for (i = 0; i < RR.CUSTOM_LEVELS.length; i++) if (RR.CUSTOM_LEVELS[i].id === id) return RR.CUSTOM_LEVELS[i];
     return RR.LEVELS[0];
   };
+  RR.allLevels = function () { return RR.LEVELS.concat(RR.CUSTOM_LEVELS); };
 })(typeof window !== 'undefined' ? window : this);
 
 
@@ -2006,19 +2218,25 @@
 
   M.startRound = function () {
     var cfg = this.cfg, level, w, i, p, off, sp;
-    level = RR.levelById(this.arenaOrder[this.round % this.arenaOrder.length]);
+    level = cfg.levelObj || RR.levelById(this.arenaOrder[this.round % this.arenaOrder.length]);
     this.round++;
     w = this.world = new RR.World(level, {
       seed: Math.floor(this.rand() * 1e9) + 1, maxParts: cfg.maxParts,
-      weapons: cfg.mode === 'training' ? RR.WEAPON_IDS : (RR.WEAPON_SETS[cfg.weaponSet] || RR.WEAPON_IDS)
+      weapons: cfg.weapons || (cfg.mode === 'training' ? RR.WEAPON_IDS : (RR.WEAPON_SETS[cfg.weaponSet] || RR.WEAPON_IDS))
     });
     this.nav = new RR.Nav(w);
-    off = Math.floor(this.rand() * level.spawns.length);
+    off = cfg.mode === 'challenge' ? 0 : Math.floor(this.rand() * level.spawns.length);
     for (i = 0; i < this.n; i++) {
       p = w.addPlayer({ name: cfg.players[i].name, color: cfg.players[i].color, skin: cfg.players[i].skin, hat: cfg.players[i].hat,
         bot: cfg.players[i].bot, diff: cfg.players[i].diff, stats: this.stats[i] });
       sp = level.spawns[(i + off) % level.spawns.length];
       w.placePlayer(p, sp);
+    }
+    this.challenge = cfg.mode === 'challenge' && RR.challengeById ? RR.challengeById(cfg.challenge) : null;
+    if (this.challenge) {
+      if (this.challenge.setup) this.challenge.setup(w);
+      if (this.challenge.start) { p = w.players[0]; var it = w.spawnItem(this.challenge.start, p.x + p.w / 2, p.y + p.h); it.held = p; p.held = it; }
+      this.chTime = 0; this.medal = 0;
     }
     w.frozen = true;
     this.state = 'countdown'; this.timer = 100; this.roundTicks = 0; this.roundWinner = -1;
@@ -2045,7 +2263,12 @@
       if (this.timer <= 10) { this.state = 'play'; w.frozen = false; w.sfx('go'); this.banner = 'RUMBLE!'; this.bannerT = 45; }
     } else if (this.state === 'play') {
       this.roundTicks++;
-      if (this.cfg.mode === 'training') {
+      if (this.challenge) {
+        if (this.challenge.won(w)) {
+          this.chTime = Math.round(this.roundTicks / 6) / 10; this.medal = RR.medalFor(this.challenge, this.chTime);
+          this.state = 'chdone'; w.noDamage = true; w.sfx('matchWin');
+        } else if (w.players[0].dead) { this.state = 'chfail'; w.sfx('draw'); }
+      } else if (this.cfg.mode === 'training') {
         for (i = 0; i < this.n; i++) {
           p = w.players[i];
           if (p.dead && p.deadT > 90) { sp = w.level.spawns[Math.floor(this.rand() * w.level.spawns.length)]; w.revive(p, sp); w.sfx('tele', p.x); }
@@ -2125,7 +2348,8 @@
   };
 
   var I = RR.input = {
-    devices: devices, order: order, virtual: [], KB: KB,
+    devices: devices, order: order, virtual: [], KB: KB, typed: [],
+    takeTyped: function () { var t = I.typed.slice(); I.typed.length = 0; return t; },
     nativeActive: function () { return nativePads && Date.now() - nativeStamp < 1500; },
 
     poll: function () {
@@ -2226,6 +2450,9 @@
 
   if (root.addEventListener) {
     root.addEventListener('keydown', function (e) {
+      var k = e.keyCode;
+      // text entry (profile names): letters, digits, space, minus, backspace
+      if (I.typed.length < 16 && ((k >= 65 && k <= 90) || (k >= 48 && k <= 57) || k === 32 || k === 8 || k === 189 || k === 173)) I.typed.push(k === 8 ? '\b' : (k === 189 || k === 173 ? '-' : String.fromCharCode(k)));
       keys[e.keyCode] = true;
       if ((e.keyCode >= 32 && e.keyCode <= 40) || e.keyCode === 8 || e.keyCode === 191) { if (e.preventDefault) e.preventDefault(); }
     });
@@ -2262,10 +2489,10 @@
     var i, s;
     for (i = 0; i < 4; i++) if (!this.slots[i]) break;
     if (i >= 4) return -1;
-    s = { kind: kind, device: dev || null, ready: kind === 'bot', row: 0, skin: 0, hat: 0, color: 0, name: 0 };
+    s = { kind: kind, device: dev || null, ready: kind === 'bot', row: 0, skin: 0, hat: 0, color: 0, name: 0, profile: null };
     s.color = this.freeValue('color', RR.COLORS.length, i - 1, 1, -1);
     s.name = this.freeValue('name', RR.NAMES.length, (i * 5 + 3) % RR.NAMES.length, 1, -1);
-    if (kind === 'bot') { s.hat = 1 + (i * 3) % (RR.HATS.length - 1); s.skin = (i + 1) % RR.SKINS.length; }
+    if (kind === 'bot') { s.hat = 1 + (i * 3) % 8; s.skin = (i + 1) % RR.SKINS.length; }
     this.slots[i] = s;
     return i;
   };
@@ -2277,13 +2504,43 @@
     for (var i = 3; i >= 0; i--) if (this.slots[i] && this.slots[i].kind === 'bot') { this.slots[i] = null; return i; }
     return -1;
   };
+  // hats this slot may wear: unlocked ones, plus the profile's own drawn hat
+  L.hatChoices = function (i) {
+    var s = this.slots[i], out = [], h, tot = RR.lifetime ? RR.lifetime() : null, prof;
+    for (h = 0; h < RR.HATS.length; h++) if (!RR.hatUnlocked || RR.hatUnlocked(h, tot)) out.push(h);
+    prof = s && s.profile !== null && RR.profileById ? RR.profileById(s.profile) : null;
+    if (prof && RR.profileHat(prof)) out.push(RR.CUSTOM_HAT);
+    return out;
+  };
+  L.usedProfiles = function (except) { var u = {}, i; for (i = 0; i < 4; i++) if (i !== except && this.slots[i] && this.slots[i].profile !== null) u[this.slots[i].profile] = true; return u; };
+  L.setProfile = function (i, id) {
+    var s = this.slots[i], prof = id === null ? null : RR.profileById(id), ch;
+    s.profile = prof ? prof.id : null;
+    if (!prof) return;
+    if (!this.used('color', i)[prof.color]) s.color = prof.color;
+    s.skin = prof.skin;
+    ch = this.hatChoices(i);
+    s.hat = ch.indexOf(prof.hat) >= 0 ? prof.hat : 0;
+  };
   L.cycle = function (i, field, dir) {
-    var s = this.slots[i];
+    var s = this.slots[i], opts, k, used, list;
     if (!s) return;
+    if (field === 'profile') {
+      list = RR.loadProfiles ? RR.loadProfiles() : []; used = this.usedProfiles(i);
+      opts = [null].concat(list.filter(function (p) { return !used[p.id]; }).map(function (p) { return p.id; }));
+      k = opts.indexOf(s.profile); if (k < 0) k = 0;
+      this.setProfile(i, opts[((k + dir) % opts.length + opts.length) % opts.length]);
+      return;
+    }
+    if (field === 'hat') {
+      opts = this.hatChoices(i); k = opts.indexOf(s.hat); if (k < 0) k = 0;
+      s.hat = opts[((k + dir) % opts.length + opts.length) % opts.length];
+      return;
+    }
+    if (field === 'name' && s.profile !== null) return;
     if (field === 'color') s.color = this.freeValue('color', RR.COLORS.length, s.color, dir, i);
     else if (field === 'name') s.name = this.freeValue('name', RR.NAMES.length, s.name, dir, i);
     else if (field === 'skin') s.skin = ((s.skin + dir) % RR.SKINS.length + RR.SKINS.length) % RR.SKINS.length;
-    else if (field === 'hat') s.hat = ((s.hat + dir) % RR.HATS.length + RR.HATS.length) % RR.HATS.length;
   };
   L.canStart = function () {
     var i, s;
@@ -2291,15 +2548,183 @@
     for (i = 0; i < 4; i++) { s = this.slots[i]; if (s && s.kind === 'human' && !s.ready) return false; }
     return true;
   };
+  L.slotName = function (s) {
+    var prof = s.profile !== null && RR.profileById ? RR.profileById(s.profile) : null;
+    return prof ? prof.name : RR.NAMES[s.name];
+  };
   L.toPlayers = function () {
-    var out = [], i, s, b = 0;
+    var out = [], i, s, b = 0, prof, hat;
     for (i = 0; i < 4; i++) {
       s = this.slots[i];
       if (!s) continue;
-      out.push({ name: s.kind === 'bot' ? RR.BOT_NAMES[(b++) % RR.BOT_NAMES.length] : RR.NAMES[s.name], color: s.color, skin: s.skin, hat: s.hat,
-        bot: s.kind === 'bot', diff: this.botDiff, device: s.device, slot: i });
+      prof = s.profile !== null && RR.profileById ? RR.profileById(s.profile) : null;
+      hat = s.hat === RR.CUSTOM_HAT ? (RR.profileHat(prof) || 0) : s.hat;
+      out.push({ name: s.kind === 'bot' ? RR.BOT_NAMES[(b++) % RR.BOT_NAMES.length] : this.slotName(s), color: s.color, skin: s.skin, hat: hat,
+        bot: s.kind === 'bot', diff: this.botDiff, device: s.device, slot: i, profile: prof ? prof.id : null });
     }
     return out;
+  };
+  // remember each profile's look for next time
+  L.saveProfileLooks = function () {
+    var i, s;
+    for (i = 0; i < 4; i++) {
+      s = this.slots[i];
+      if (s && s.profile !== null && RR.updateProfile) RR.updateProfile(s.profile, (function (sl) { return function (p) { p.color = sl.color; p.skin = sl.skin; p.hat = sl.hat; }; })(s));
+    }
+  };
+})(typeof window !== 'undefined' ? window : this);
+
+
+/* ---- src/arcade.js ---- */
+/* RIBBIT RUMBLE - Arcade: single-player challenges with bronze / silver / gold medal times (headless) */
+(function (root) {
+  'use strict';
+  var RR = root.RR;
+  var E = '........................................';
+
+  function lvl(id, name, theme, rows) {
+    var L = RR.buildLevel({ id: id, name: name, theme: theme, rows: rows });
+    return L;
+  }
+  function count(world, tile) { var n = 0, i; for (i = 0; i < world.grid.length; i++) if (world.grid[i] === tile) n++; return n; }
+  function bots(world) { return world.players.filter(function (p) { return p.bot; }); }
+  function human(world) { return world.players[0]; }
+
+  RR.CHALLENGES = [
+    { id: 'targets', name: 'TARGET HOP', desc: 'SHOOT ALL 10 TARGETS. GRAB MORE PEA PISTOLS FROM THE PADS.', medals: [14, 24],
+      start: 'pistol', weapons: ['pistol', 'revolver'],
+      level: lvl('ch-targets', 'TARGET HOP', 'factory', [
+        '####################',
+        '#...................',
+        '#..O..........O.....',
+        '#...................',
+        '#........W..........',
+        '#......=====........',
+        '#...................',
+        '#.P.....O...........',
+        '#####=..........J...',
+        '#...................',
+        '#..............O....',
+        '#...W.....====......',
+        '#..====.............',
+        '#...................',
+        '#.........O.........',
+        '#...................',
+        '#..........BB.......',
+        '#....===..=BB=......',
+        '#..........BB.......',
+        '#...........W.......',
+        '####################',
+        '####################']),
+      progress: function (w) { return 'TARGETS ' + w.targetsHit + ' / ' + w.level.targets.length; },
+      won: function (w) { return w.targetsHit >= w.level.targets.length; } },
+
+    { id: 'leap', name: 'LILY LEAP', desc: 'REACH THE FLAG. HOLD JUMP IN THE AIR TO FLUTTER ACROSS THE GAPS.', medals: [6, 10],
+      level: lvl('ch-leap', 'LILY LEAP', 'jungle', [
+        E,
+        E,
+        E,
+        E,
+        E,
+        E,
+        E,
+        E,
+        E,
+        E,
+        E,
+        E,
+        '.....................................Z..',
+        '.P....................====.........#####',
+        '####.......====....................#####',
+        '####...............................#####',
+        '####..........................J....#####',
+        '####.........................###...#####',
+        '####....................................',
+        '####....................................',
+        '^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^',
+        '########################################']),
+      progress: function () { return 'REACH THE FLAG'; },
+      won: function (w) { return !!w.goalReached; } },
+
+    { id: 'toss', name: 'PIT TOSS', desc: 'THREE SLEEPY FROGS. PICK THEM UP (Y) AND THROW THEM ONTO THE SPIKES.', medals: [16, 28],
+      level: lvl('ch-toss', 'PIT TOSS', 'castle', [
+        '########################################',
+        '#......................................#',
+        '#......................................#',
+        '#......................................#',
+        '#......................................#',
+        '#......................................#',
+        '#......................................#',
+        '#......................................#',
+        '#......................................#',
+        '#......................................#',
+        '#...........U..........................#',
+        '#.........=====........................#',
+        '#......................................#',
+        '#..U...................................#',
+        '#=====.................................#',
+        '#.....................................U#',
+        '#.P.................................===#',
+        '#######..........................#######',
+        '#######..........................#######',
+        '#######^^^^^^^^^^^^^^^^^^^^^^^^^^#######',
+        '########################################',
+        '########################################']),
+      setup: function (w) {
+        w.level.dummies.forEach(function (d) {
+          var p = w.addPlayer({ name: 'SNOOZY', color: 7, skin: 3, hat: 0, bot: true, dummy: true });
+          w.placePlayer(p, d); p.rag = true; p.ragT = 0;
+        });
+      },
+      progress: function (w) { var b = bots(w), n = b.filter(function (p) { return p.dead; }).length; return 'TOSSED ' + n + ' / ' + b.length; },
+      won: function (w) { var b = bots(w); return b.length > 0 && b.every(function (p) { return p.dead; }); } },
+
+    { id: 'bonfire', name: 'BONFIRE NIGHT', desc: 'BURN DOWN EVERY CRATE WITH THE DRAGONFLY BREATH. FIRE SPREADS!', medals: [18, 30],
+      start: 'flamethrower', weapons: ['flamethrower'],
+      level: lvl('ch-bonfire', 'BONFIRE NIGHT', 'market', [
+        '####################',
+        '#...................',
+        '#...................',
+        '#..........BBB......',
+        '#..........===......',
+        '#.BB................',
+        '#.==........W.......',
+        '#.......=======.....',
+        '#.P.................',
+        '#####.........BB....',
+        '#.............BB....',
+        '#....BBB....=====...',
+        '#....===............',
+        '#...................',
+        '#..W.......B........',
+        '#.===.....BBB.......',
+        '#.........===.......',
+        '#...................',
+        '#.....BB.........BB.',
+        '####################',
+        '####################',
+        '####################']),
+      progress: function (w) { return 'CRATES LEFT ' + count(w, RR.TILES.CRATE); },
+      won: function (w) { return count(w, RR.TILES.CRATE) === 0; } },
+
+    { id: 'brawl', name: 'BOT BRAWL', desc: 'THREE NORMAL BOTS IN GEAR GULCH. LAST FROG STANDING.', medals: [35, 60], arena: 'factory', bots: 3, diff: 1,
+      progress: function (w) { var b = bots(w); return 'BOTS LEFT ' + b.filter(function (p) { return !p.dead; }).length; },
+      won: function (w) { var b = bots(w); return b.every(function (p) { return p.dead; }); } },
+
+    { id: 'bosses', name: 'SWAMP BOSSES', desc: 'THREE HARD BOTS IN MAGMA MOSH. GOOD LUCK, TADPOLE.', medals: [45, 80], arena: 'volcano', bots: 3, diff: 2,
+      progress: function (w) { var b = bots(w); return 'BOTS LEFT ' + b.filter(function (p) { return !p.dead; }).length; },
+      won: function (w) { var b = bots(w); return b.every(function (p) { return p.dead; }); } }
+  ];
+  RR.challengeById = function (id) { for (var i = 0; i < RR.CHALLENGES.length; i++) if (RR.CHALLENGES[i].id === id) return RR.CHALLENGES[i]; return null; };
+  RR.MEDALS = ['', 'BRONZE', 'SILVER', 'GOLD'];
+  RR.medalFor = function (ch, secs) { return secs <= ch.medals[0] ? 3 : (secs <= ch.medals[1] ? 2 : 1); };
+
+  // match config for a challenge: one human (plus bots for the brawls)
+  RR.challengeCfg = function (ch, look, device) {
+    var players = [{ name: look.name, color: look.color, skin: look.skin, hat: look.hat, device: device, profile: look.profile }], i;
+    for (i = 0; i < (ch.bots || 0); i++) players.push({ name: RR.BOT_NAMES[i], color: (look.color + 1 + i) % RR.COLORS.length, skin: (i + 1) % RR.SKINS.length, hat: 1 + i * 2, bot: true, diff: ch.diff });
+    return { players: players, points: 1, arenas: ch.arena ? [ch.arena] : null, levelObj: ch.level || null, randomArenas: false, roundTime: 0,
+      weaponSet: 'ALL', weapons: ch.weapons || null, mode: 'challenge', challenge: ch.id, maxParts: RR.settings && RR.settings.perfMode ? 140 : 360 };
   };
 })(typeof window !== 'undefined' ? window : this);
 
@@ -2394,7 +2819,16 @@
     [[-6, -1, 12, 2, '#5a3ac8'], [-4, -4, 8, 3, '#6a48e0'], [-3, -7, 5, 3, '#6a48e0'], [-1, -10, 3, 3, '#6a48e0'], [1, -12, 2, 2, '#6a48e0'], [-2, -5, 1, 1, '#ffe14a'], [1, -8, 1, 1, '#ffe14a'], [-4, -1, 8, 1, '#ffd24a']],
     [[-4, 1, 11, 3, '#101018'], [-3, 1, 2, 1, '#6ac8ff'], [3, 1, 2, 1, '#6ac8ff'], [-6, 1, 2, 1, '#101018']],
     [[-5, -3, 10, 4, '#9aa3b5'], [-5, 0, 10, 1, '#6a7285'], [-1, -3, 2, 4, '#c8d0e0'], [-7, -5, 2, 4, '#f1ead0'], [5, -5, 2, 4, '#f1ead0'], [-8, -7, 1, 2, '#f1ead0'], [7, -7, 1, 2, '#f1ead0']],
-    [[-4, -2, 8, 3, '#f4f4f4'], [-5, -7, 10, 5, '#ffffff'], [-3, -8, 6, 1, '#ffffff'], [-5, -3, 10, 1, '#d0d0dc'], [-2, -6, 1, 3, '#e4e4ec'], [2, -6, 1, 3, '#e4e4ec']]
+    [[-4, -2, 8, 3, '#f4f4f4'], [-5, -7, 10, 5, '#ffffff'], [-3, -8, 6, 1, '#ffffff'], [-5, -3, 10, 1, '#d0d0dc'], [-2, -6, 1, 3, '#e4e4ec'], [2, -6, 1, 3, '#e4e4ec']],
+    // unlockable hats
+    [[-6, -1, 12, 2, '#1c1c26'], [-4, -9, 8, 8, '#1c1c26'], [-4, -3, 8, 1, '#c03040'], [-3, -8, 1, 4, '#3a3a4a']],
+    [[-5, -3, 10, 3, '#ff4f7b'], [-4, -4, 8, 1, '#ffc830'], [0, -6, 1, 2, '#8088a0'], [-4, -7, 4, 1, '#3fb4ff'], [1, -7, 4, 1, '#5fd23c']],
+    [[-7, -2, 14, 2, '#2f9a4a'], [-6, -3, 12, 1, '#5fd23c'], [-2, -5, 3, 2, '#ff8ab0'], [-1, -6, 1, 1, '#ffe14a']],
+    [[1, -7, 1, 5, '#2f9a4a'], [2, -5, 2, 1, '#5fd23c'], [-2, -10, 7, 3, '#ff4f7b'], [-1, -11, 5, 1, '#ff4f7b'], [-1, -7, 5, 1, '#ff4f7b'], [0, -10, 3, 3, '#ffe14a']],
+    [[-6, -1, 13, 2, '#ff3030'], [-6, -1, 13, 1, '#ff8080'], [-9, -1, 3, 1, '#ff3030'], [-10, 0, 2, 3, '#ff3030']],
+    [[-7, -3, 15, 3, '#e02a2a'], [-5, -6, 11, 3, '#e02a2a'], [-3, -7, 7, 1, '#e02a2a'], [-4, -5, 2, 2, '#ffffff'], [2, -6, 2, 2, '#ffffff'], [-6, -2, 2, 1, '#ffffff'], [4, -3, 2, 2, '#ffffff']],
+    [[-5, -9, 11, 1, '#ffe14a'], [-6, -8, 1, 1, '#ffe14a'], [6, -8, 1, 1, '#ffe14a'], [-5, -7, 11, 1, '#ffe14a'], [-4, -8, 9, 1, '#fff6a8']],
+    [[-4, -2, 9, 2, '#a86bff'], [-3, -4, 7, 2, '#3fb4ff'], [-2, -6, 5, 2, '#a86bff'], [-1, -8, 3, 2, '#3fb4ff'], [0, -10, 1, 2, '#a86bff'], [-1, -12, 3, 2, '#ffe14a']]
   ];
 
   // ------------------------------------------------------------------ frog
@@ -2486,23 +2920,9 @@
   };
   var HELMET = [[-6, -4, 13, 5, '#7a8a5a'], [-5, -6, 11, 2, '#9aaa6a'], [-7, 0, 15, 2, '#4a5a3a'], [-3, -5, 2, 2, '#c8d89a'], [2, -3, 1, 1, '#4a5a3a'], [-1, -2, 1, 1, '#4a5a3a']];
   function hatRects(h) { return typeof h === 'number' ? HATS[h] : (h && h.rects ? h.rects : null); }
-  function hatOutline(h) { return typeof h === 'number' ? (h !== 3 && h !== 6) : true; }
+  function hatOutline(h) { return typeof h === 'number' ? (h !== 3 && h !== 6 && h !== 15) : true; }
   RR.HAT_ART = HATS; RR.HELMET_ART = HELMET; RR.hatRects = hatRects;
   RR.drawHatIcon = function (ctx, x, y, hat) { var r = hatRects(hat); if (r) { ctx.save(); ctx.translate(x, y); rects(ctx, r, hatOutline(hat)); ctx.restore(); } };
-  // a hand-drawn hat: grid[row][col] holds palette indexes (0 = empty); anchored like the built-in hats
-  RR.HAT_PALETTE = [null, '#141a24', '#ffffff', '#ff4f7b', '#ffc830', '#5fd23c', '#3fb4ff', '#a86bff', '#ff8a3c', '#8a5a2a', '#b9c2d0', '#ff5060'];
-  RR.HAT_W = 14; RR.HAT_H = 10;
-  RR.customHat = function (grid) {
-    var out = [], r, c, v, run;
-    if (!grid) return null;
-    for (r = 0; r < RR.HAT_H; r++) for (c = 0; c < RR.HAT_W; c++) {
-      v = grid[r] ? grid[r][c] : 0;
-      if (!v) continue;
-      run = 1; while (c + run < RR.HAT_W && grid[r][c + run] === v) run++;
-      out.push([c - 7, r - RR.HAT_H + 1, run, 1, RR.HAT_PALETTE[v] || '#ffffff']); c += run - 1;
-    }
-    return out.length ? { rects: out, custom: true } : null;
-  };
 
   // item lying in the world / flying. it: world item
   RR.drawItem = function (ctx, it) {
@@ -2895,7 +3315,8 @@
         RR.drawFrog(ctx, x + 14, 21, { dir: 1, color: p.color, skin: p.skin, hat: p.hat, pose: p.dead ? 'dead' : 'idle', t: 20 });
         ctx.globalAlpha = 1;
         RR.text(ctx, p.name, x + 26, 6, 1, p.dead ? '#8088a0' : c.light, 0);
-        if (match.cfg.mode !== 'training') for (k = 0; k < pts && k < 12; k++) { ctx.fillStyle = k < match.scores[i] ? '#ffd24a' : '#3a4258'; ctx.fillRect(x + 26 + k * 6, 14, 4, 5); if (k < match.scores[i]) { ctx.fillStyle = '#fff6c9'; ctx.fillRect(x + 26 + k * 6, 14, 4, 1); } }
+        if (match.challenge) RR.text(ctx, i === 0 ? 'CHALLENGER' : RR.DIFFS[p.diff] + ' BOT', x + 26, 14, 1, '#9fe8ff', 0);
+        else if (match.cfg.mode !== 'training') for (k = 0; k < pts && k < 12; k++) { ctx.fillStyle = k < match.scores[i] ? '#ffd24a' : '#3a4258'; ctx.fillRect(x + 26 + k * 6, 14, 4, 5); if (k < match.scores[i]) { ctx.fillStyle = '#fff6c9'; ctx.fillRect(x + 26 + k * 6, 14, 4, 1); } }
         else RR.text(ctx, 'KO ' + p.stats.kills, x + 26, 14, 1, '#ffd24a', 0);
         it = p.held;
         if (it && !p.dead) { txt = it.ammo < 0 ? '--' : String(it.ammo); RR.text(ctx, txt, x + bw - 4, 8, 2, it.ammo === 0 ? '#ff5060' : '#ffffff', 1); }
@@ -2908,6 +3329,13 @@
       }
       RR.text(ctx, w.level.name, RR.W - 6, RR.H - 9, 1, 'rgba(255,255,255,0.55)', 1);
       if (match.cfg.mode === 'training') RR.text(ctx, 'TRAINING - PRESS MENU TO PAUSE / EXIT', 6, RR.H - 9, 1, 'rgba(255,255,255,0.7)', 0);
+      if (match.challenge) {
+        txt = (match.state === 'chdone' ? match.chTime : match.roundTicks / 60).toFixed(1) + 's   ' + match.challenge.progress(w);
+        ctx.fillStyle = 'rgba(10,14,22,0.78)'; k = RR.textWidth(txt, 2) + 12; ctx.fillRect(RR.W / 2 - k / 2, 27, k, 16);
+        RR.text(ctx, txt, RR.W / 2, 30, 2, '#ffffff', 0.5);
+        k = match.roundTicks / 60; x = match.challenge.medals;
+        RR.text(ctx, 'GOLD ' + x[0] + 's  SILVER ' + x[1] + 's', RR.W / 2, 46, 1, k <= x[0] ? '#ffd24a' : (k <= x[1] ? '#d8e0f0' : '#c07840'), 0.5, '#141a24');
+      }
       // banners
       if (match.state === 'countdown') {
         k = match.timer; txt = k > 70 ? '3' : (k > 40 ? '2' : '1'); big = 9 - ((k - 10) % 30) / 12;
@@ -3018,6 +3446,18 @@
     crumble: function () { noise(0.3, 0.2, 500); },
     clank: function () { tone('square', 900, 700, 0.03, 0.05); },
     tele: function () { tone('sine', 1400, 240, 0.16, 0.16); tone('sine', 240, 1400, 0.16, 0.16, 0.12); },
+    glass: function () { noise(0.3, 0.3, 6000, 'highpass', 0, null, 9000); tone('sine', 2600, 1900, 0.12, 0.08); tone('sine', 3300, 2800, 0.1, 0.06, 0.04); },
+    door: function (p) { tone('square', 160 * p, 120 * p, 0.08, 0.12); noise(0.06, 0.12, 700); },
+    box: function () { tone('square', 520, 520, 0.05, 0.14); tone('square', 780, 780, 0.08, 0.14, 0.05); noise(0.05, 0.1, 900); },
+    boing: function () { tone('sine', 180, 640, 0.18, 0.28); tone('triangle', 360, 1100, 0.14, 0.12, 0.03); },
+    ignite: function () { noise(0.3, 0.22, 700, 'bandpass', 0, null, 2400); tone('sawtooth', 90, 180, 0.2, 0.06); },
+    equip: function () { tone('square', 300, 300, 0.05, 0.14); tone('square', 600, 600, 0.06, 0.12, 0.05); noise(0.05, 0.1, 2500); },
+    target: function () { tone('square', 990, 1480, 0.08, 0.16); tone('triangle', 1480, 1980, 0.1, 0.12, 0.05); },
+    netgun: function () { noise(0.14, 0.2, 1200, 'bandpass', 0, null, 500); tone('triangle', 300, 180, 0.12, 0.14); },
+    net: function () { noise(0.2, 0.2, 2500, 'bandpass', 0, null, 900); },
+    saw: function (p) { tone('sawtooth', 95 * p, 110 * p, 0.09, 0.12); noise(0.08, 0.12, 2800 * p, 'bandpass'); },
+    kazoo: function (p) { tone('sawtooth', 330 * p, 340 * p, 0.2, 0.16); tone('square', 660 * p, 670 * p, 0.2, 0.05); },
+    whirr: function () { noise(0.07, 0.06, 1600, 'bandpass', 0, null, 900); },
     count: function () { tone('square', 440, 440, 0.12, 0.2); },
     go: function () { tone('square', 880, 880, 0.3, 0.22); tone('square', 1320, 1320, 0.3, 0.12); },
     alarm: function () { for (var i = 0; i < 4; i++) tone('sawtooth', 700, 1000, 0.18, 0.18, i * 0.22); },
@@ -3165,6 +3605,8 @@
       ui.match = new RR.Match(cfg);
       ui.game = { paused: false, cur: 0, discon: null };
       RR.render.invalidate();
+      if (from === 'lobby') ui.lobby.saveProfileLooks();
+      ui.newHats = [];
       ui.go('game'); RR.audio.music('battle');
     },
     quick: function () {
@@ -3208,7 +3650,11 @@
   var MAIN = [
     { label: 'PLAY', act: function () { ui.go('lobby'); } },
     { label: 'QUICK MATCH', act: function () { ui.quick(); } },
+    { label: 'ARCADE', act: function () { ui.go('arcade'); } },
     { label: 'TRAINING', act: function () { ui.training(); } },
+    { label: 'LEVEL EDITOR', act: function () { ui.go('editmenu'); } },
+    { label: 'PROFILES', act: function () { ui.go('profiles'); } },
+    { label: 'HAT RACK', act: function () { ui.go('hatrack'); } },
     { label: 'SETTINGS', act: function () { ui.go('settings'); } },
     { label: 'HOW TO PLAY', act: function () { ui.go('howto'); } },
     { label: 'CONTROLLER TEST', act: function () { ui.go('diag'); } },
@@ -3246,16 +3692,17 @@
   })();
   var PAUSE = [
     { label: 'RESUME', act: function () { ui.game.paused = false; } },
-    { label: 'RESTART MATCH', act: function () { ui.startMatch(ui.lastCfg, ui.from); } },
+    { label: 'RESTART', act: function () { ui.startMatch(ui.lastCfg, ui.from); } },
     { label: 'QUIT', act: function () { quitMatch(); } }
   ];
   var RESULTS = [
     { label: 'PLAY AGAIN', act: function () { ui.startMatch(ui.lastCfg, ui.from); } },
     { label: 'BACK TO LOBBY', act: function () { quitMatch(); } }
   ];
-  function quitMatch() { var i, s; for (i = 0; i < 4; i++) { s = ui.lobby.slots[i]; if (s && s.kind === 'human') s.ready = false; } ui.match = null; ui.go(ui.from === 'lobby' ? 'lobby' : 'main'); }
+  function quitMatch() { var i, s; for (i = 0; i < 4; i++) { s = ui.lobby.slots[i]; if (s && s.kind === 'human') s.ready = false; } ui.match = null; ui.go(ui.from === 'lobby' || ui.from === 'arcade' || ui.from === 'editor' ? ui.from : 'main'); }
+  ui.quitMatch = quitMatch;
 
-  var FIELDS = ['name', 'color', 'skin', 'hat'];
+  var FIELDS = ['profile', 'name', 'color', 'skin', 'hat'];
   var SCREENS = {
     boot: {
       update: function () { var d = I.anyPressed('a') || I.anyPressed('start'); if (d) { ui.lead = d; RR.audio.unlock(); sfx('confirm'); ui.go('main'); } },
@@ -3272,9 +3719,9 @@
       update: function (st) { listUpdate(st, MAIN); },
       draw: function (ctx, st) {
         var s = RR.loadStats();
-        logo(ctx, 22);
-        panel(ctx, W / 2 - 110, 142, 220, 172);
-        listDraw(ctx, st, MAIN, W / 2 - 96, 154, 23, 2, 192);
+        logo(ctx, 14);
+        panel(ctx, W / 2 - 110, 126, 220, 212);
+        listDraw(ctx, st, MAIN, W / 2 - 96, 134, 19, 2, 192);
         bigFrog(ctx, 96, 306, 5, { dir: 1, color: 0, skin: 0, hat: 1, pose: 'idle', t: ui.t, item: RR.WEAPONS.revolver });
         bigFrog(ctx, 544, 306, 5, { dir: -1, color: 4, skin: 3, hat: 5, pose: 'idle', t: ui.t + 50, item: RR.WEAPONS.banana });
         hint(ctx, 'D-PAD / STICK: MOVE    A: SELECT        MATCHES PLAYED ' + s.matches + '   TOTAL KOS ' + s.kos);
@@ -3292,7 +3739,7 @@
           }
           s = L.slots[slot]; nav = I.navOf(id);
           if (!s.ready) {
-            if (nav.y) { s.row = wrap(s.row + nav.y, 4); sfx('menuMove'); }
+            if (nav.y) { s.row = wrap(s.row + nav.y, FIELDS.length); sfx('menuMove'); }
             if (nav.x) { L.cycle(slot, FIELDS[s.row], nav.x); sfx('menuMove'); }
             if (I.pressed(id, 'a')) { s.ready = true; sfx('confirm'); }
             else if (I.pressed(id, 'b')) { L.leave(slot); sfx('back'); continue; }
@@ -3323,7 +3770,7 @@
           RR.text(ctx, s.kind === 'bot' ? 'CPU' : 'P' + (i + 1), x + 6, 66, 2, c.light, 0);
           if (s.kind === 'human') RR.text(ctx, (I.dev(s.device) || {}).kind === 'kb' ? 'KEYBOARD' : 'GAMEPAD', x + cw - 6, 68, 1, DIM, 1);
           ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(x + 14, 84, cw - 28, 92);
-          bigFrog(ctx, x + cw / 2, 168, 5, { dir: 1, color: s.color, skin: s.skin, hat: s.hat, pose: s.ready && s.kind === 'human' && (ui.t % 50) < 14 ? 'jump' : 'idle', t: ui.t + i * 40,
+          bigFrog(ctx, x + cw / 2, 168, 5, { dir: 1, color: s.color, skin: s.skin, hat: s.hat === RR.CUSTOM_HAT ? RR.profileHat(RR.profileById(s.profile)) : s.hat, pose: s.ready && s.kind === 'human' && (ui.t % 50) < 14 ? 'jump' : 'idle', t: ui.t + i * 40,
             croak: s.ready && (ui.t + i * 30) % 120 < 28 ? Math.sin(((ui.t + i * 30) % 120) / 28 * Math.PI) : 0 });
           if (s.kind === 'bot') {
             RR.text(ctx, RR.BOT_NAMES[0].substr(0, 3) + ' ' + RR.DIFFS[L.botDiff], x + cw / 2, 192, 2, WHITE, 0.5, INK);
@@ -3331,15 +3778,15 @@
             RR.text(ctx, 'READY', x + cw / 2, 282, 3, GREEN, 0.5, INK);
             continue;
           }
-          vals = [RR.NAMES[s.name], c.name, RR.SKINS[s.skin], RR.HATS[s.hat]];
-          for (r = 0; r < 4; r++) {
-            yy = 188 + r * 20; sel = !s.ready && s.row === r;
-            if (sel) { ctx.fillStyle = 'rgba(125,255,74,0.16)'; ctx.fillRect(x + 4, yy - 4, cw - 8, 18); }
+          vals = [s.profile === null ? 'GUEST' : L.slotName(s), L.slotName(s), c.name, RR.SKINS[s.skin], s.hat === RR.CUSTOM_HAT ? 'MY DRAWN HAT' : RR.HATS[s.hat]];
+          for (r = 0; r < FIELDS.length; r++) {
+            yy = 184 + r * 18; sel = !s.ready && s.row === r;
+            if (sel) { ctx.fillStyle = 'rgba(125,255,74,0.16)'; ctx.fillRect(x + 4, yy - 4, cw - 8, 17); }
             RR.text(ctx, FIELDS[r], x + 8, yy - 1, 1, DIM, 0);
             RR.text(ctx, (sel ? '< ' : '') + vals[r] + (sel ? ' >' : ''), x + cw / 2, yy + 6, 1, sel ? GOLD : WHITE, 0.5);
           }
           if (s.ready) RR.text(ctx, 'READY!', x + cw / 2, 282, 3, GREEN, 0.5, INK);
-          else RR.text(ctx, 'A: READY   B: LEAVE', x + cw / 2, 288, 1, (ui.t & 32) ? WHITE : DIM, 0.5);
+          else RR.text(ctx, 'A: READY   B: LEAVE', x + cw / 2, 292, 1, (ui.t & 32) ? WHITE : DIM, 0.5);
         }
         if (L.canStart()) { ctx.fillStyle = 'rgba(10,14,22,0.85)'; ctx.fillRect(0, 316, W, 22); RR.text(ctx, 'EVERYONE IS READY - PRESS A OR MENU TO CONTINUE', W / 2, 322, 2, (ui.t & 16) ? GOLD : WHITE, 0.5, INK); }
         else if (L.count() < 2 && L.humans() > 0) RR.text(ctx, 'NEED AT LEAST 2 FROGS - JOIN ANOTHER PAD OR PRESS X TO ADD A BOT', W / 2, 324, 1, '#ffb0b0', 0.5, INK);
@@ -3382,9 +3829,21 @@
         w.rumbleQ.length = 0;
         if (w.events.length > 40) w.events.splice(0, w.events.length - 40);
         if (m.state === 'matchover') {
-          var s = RR.loadStats(), nm = m.cfg.players[m.matchWinner].name;
-          s.matches++; s.rounds += m.totalRounds; m.stats.forEach(function (x) { s.kos += x.kills; }); s.wins[nm] = (s.wins[nm] || 0) + 1; RR.saveStats(s);
+          var before = RR.lifetime(), h;
+          RR.recordMatch(m);
+          var after = RR.lifetime(); ui.newHats = [];
+          for (h = 0; h < RR.HATS.length; h++) if (!RR.hatUnlocked(h, before) && RR.hatUnlocked(h, after)) ui.newHats.push(h);
           ui.go('results'); RR.audio.music('menu');
+        }
+        if ((m.state === 'chdone' || m.state === 'chfail') && !g.chEnd) {
+          g.chEnd = { t: 0, best: false };
+          if (m.state === 'chdone') g.chEnd.best = RR.recordMedal(m.challenge.id, m.medal, m.chTime);
+          sfx(m.state === 'chdone' ? 'roundWin' : 'back');
+        }
+        if (g.chEnd) {
+          g.chEnd.t++;
+          if (g.chEnd.t > 40 && I.anyPressed('a')) { sfx('confirm'); ui.startMatch(ui.lastCfg, ui.from); return; }
+          if (g.chEnd.t > 40 && I.anyPressed('b')) { sfx('back'); quitMatch(); return; }
         }
       },
       draw: function (ctx) {
@@ -3396,6 +3855,19 @@
           RR.text(ctx, 'CONTROLLER DISCONNECTED', W / 2, 136, 4, '#ff6070', 0.5, INK);
           RR.text(ctx, g.discon.name + ': RECONNECT YOUR CONTROLLER TO CONTINUE', W / 2, 172, 2, WHITE, 0.5, INK);
           RR.text(ctx, 'OR PRESS MENU / B ON ANOTHER CONTROLLER FOR THE PAUSE MENU', W / 2, 196, 1, DIM, 0.5);
+        }
+        if (g.chEnd && m.challenge) {
+          ctx.fillStyle = 'rgba(10,14,22,0.75)'; ctx.fillRect(0, 104, W, 132);
+          if (m.state === 'chdone') {
+            RR.text(ctx, 'CHALLENGE COMPLETE!', W / 2, 114, 4, GREEN, 0.5, INK);
+            RR.text(ctx, m.chTime.toFixed(1) + ' SEC', W / 2, 146, 3, WHITE, 0.5, INK);
+            drawMedal(ctx, W / 2 + 150, 160, m.medal, 3); drawMedal(ctx, W / 2 - 150, 160, m.medal, 3);
+            RR.text(ctx, RR.MEDALS[m.medal] + ' MEDAL' + (g.chEnd.best ? ' - NEW BEST!' : ''), W / 2, 180, 2, ['', '#e0a070', '#d8e0f0', GOLD][m.medal], 0.5, INK);
+          } else {
+            RR.text(ctx, 'SPLAT!', W / 2, 124, 5, '#ff6070', 0.5, INK);
+            RR.text(ctx, 'TRY AGAIN?', W / 2, 168, 3, WHITE, 0.5, INK);
+          }
+          if (g.chEnd.t > 40) RR.text(ctx, 'A: RETRY    B: BACK TO ARCADE', W / 2, 222, 2, (ui.t & 16) ? GOLD : WHITE, 0.5, INK);
         }
         if (g.paused) {
           ctx.fillStyle = 'rgba(10,14,22,0.7)'; ctx.fillRect(0, 0, W, H);
@@ -3423,6 +3895,7 @@
           [m.scores[i], s.kills, s.deaths, s.shots, s.croaks].forEach(function (v, k) { RR.text(ctx, String(v), col[k + 1] + 30, x + 2, 2, k === 0 ? GOLD : WHITE, 1); });
         }
         function award(label, key, min) { best = -1; m.stats.forEach(function (st2, k) { if (st2[key] >= (min || 1) && (best < 0 || st2[key] > m.stats[best][key])) best = k; }); if (best >= 0) aw.push(label + ': ' + m.cfg.players[best].name + ' (' + m.stats[best][key] + ')'); }
+        if (ui.newHats && ui.newHats.length) { panel(ctx, 110, 240, 500, 26, 'rgba(60,44,10,0.92)'); RR.text(ctx, 'NEW HAT UNLOCKED: ' + ui.newHats.map(function (h) { return RR.HATS[h]; }).join(', ') + '!', W / 2, 249, 1, GOLD, 0.5); }
         award('TRIGGER HAPPY', 'shots', 5); award('LOUDMOUTH', 'croaks', 2); award('OOPS! SELF-KO KING', 'selfKO', 1); award('BUTTERFINGERS', 'throws', 3); award('FROG IN FLIGHT', 'air', 300);
         panel(ctx, 110, 98 + m.n * 22, 500, 14 + Math.max(1, aw.length) * 11);
         for (i = 0; i < aw.length; i++) RR.text(ctx, aw[i].replace(/\((\d+)\)$/, function (a, b) { return aw[i].indexOf('FLIGHT') >= 0 ? '(' + Math.round(b / 60) + ' SEC AIRBORNE)' : a; }), 122, 105 + m.n * 22 + i * 11, 1, i % 2 ? '#9fe8ff' : '#ffe98a', 0);
@@ -3497,7 +3970,279 @@
       }
     }
   };
+  function drawMedal(ctx, x, y, medal, s) {
+    var col = ['#3a4258', '#c07840', '#c8d0e0', '#ffd24a'][medal || 0], hi = ['#4a5268', '#e0a070', '#ffffff', '#fff6a8'][medal || 0];
+    s = s || 1;
+    ctx.fillStyle = '#ff5060'; ctx.fillRect(x - 3 * s, y - 9 * s, 2 * s, 6 * s); ctx.fillStyle = '#3fb4ff'; ctx.fillRect(x + s, y - 9 * s, 2 * s, 6 * s);
+    RR.disc(ctx, x, y, 5 * s, INK); RR.disc(ctx, x, y, 4 * s, col); RR.disc(ctx, x - s, y - s, 2 * s, hi);
+  }
+  ui.drawMedal = drawMedal;
+  // shared building blocks for the extra screens in ui-extra.js
+  ui.kit = { panel: panel, hint: hint, title: title, listUpdate: listUpdate, listDraw: listDraw, bigFrog: bigFrog, sfx: sfx, wrap: wrap, onoff: onoff,
+    INK: INK, GOLD: GOLD, WHITE: WHITE, DIM: DIM, GREEN: GREEN, anyHeld: function (n) { return anyHeld(n); } };
+  ui.screens = SCREENS;
   function anyHeld(n) { var ids = I.list(), i; for (i = 0; i < ids.length; i++) if (I.held(ids[i], n)) return true; return false; }
+})(typeof window !== 'undefined' ? window : this);
+
+
+/* ---- src/ui-extra.js ---- */
+/* RIBBIT RUMBLE - extra screens: arcade challenges, profiles, name entry, hat studio, hat rack */
+(function (root) {
+  'use strict';
+  var RR = root.RR, ui = RR.ui, I = RR.input, K = ui.kit, S = ui.screens, W = RR.W, H = RR.H;
+  var INK = K.INK, GOLD = K.GOLD, WHITE = K.WHITE, DIM = K.DIM, GREEN = K.GREEN, sfx = K.sfx, wrap = K.wrap;
+
+  function padPressed(name) { var ids = I.pads(), i; for (i = 0; i < ids.length; i++) if (I.pressed(ids[i], name)) return ids[i]; return null; }
+  function kbPressed(name) { return I.pressed('kb1', name) || I.pressed('kb2', name); }
+  function backPressed() { return I.anyPressed('b'); }
+  function lookOf(prof) {
+    if (!prof) return { name: RR.NAMES[0], color: 0, skin: 0, hat: 0, profile: null };
+    return { name: prof.name, color: prof.color, skin: prof.skin, hat: prof.hat === RR.CUSTOM_HAT ? (RR.profileHat(prof) || 0) : prof.hat, profile: prof.id };
+  }
+  function hatValue(prof, h) { return h === RR.CUSTOM_HAT ? RR.profileHat(prof) : h; }
+
+  // ---------------------------------------------------------------- ARCADE
+  S.arcade = {
+    update: function (st) {
+      var n = RR.CHALLENGES.length, nav = I.anyNav(), list = RR.loadProfiles(), d;
+      if (st.prof === undefined) st.prof = ui.arcadeProf === undefined ? -1 : ui.arcadeProf;
+      if (backPressed()) { sfx('back'); ui.go('main'); return; }
+      if (nav.y) { st.cur = wrap(st.cur + nav.y, n); sfx('menuMove'); }
+      if (I.anyPressed('lb') || I.anyPressed('rb') || nav.x) { st.prof = wrap(st.prof + 1 + (I.anyPressed('lb') || nav.x < 0 ? -1 : 1), list.length + 1) - 1; ui.arcadeProf = st.prof; sfx('menuMove'); }
+      d = I.anyPressed('a') || I.anyPressed('start');
+      if (d) {
+        ui.lead = d; sfx('confirm');
+        ui.startMatch(RR.challengeCfg(RR.CHALLENGES[st.cur], lookOf(list[st.prof] || null), d), 'arcade');
+      }
+    },
+    draw: function (ctx, st) {
+      var i, ch, y, medals = RR.loadMedals(), times = RR.loadBestTimes(), list = RR.loadProfiles(), prof = list[st.prof] || null, look = lookOf(prof), sel, golds = 0;
+      K.title(ctx, 'ARCADE');
+      K.panel(ctx, 30, 52, 290, 262);
+      for (i = 0; i < RR.CHALLENGES.length; i++) {
+        ch = RR.CHALLENGES[i]; y = 62 + i * 42; sel = i === st.cur;
+        if (sel) { ctx.fillStyle = 'rgba(125,255,74,0.16)'; ctx.fillRect(34, y - 6, 282, 40); ctx.fillStyle = GREEN; ctx.fillRect(34, y - 6, 3, 40); }
+        ui.drawMedal(ctx, 58, y + 14, medals[ch.id] || 0, 2);
+        RR.text(ctx, ch.name, 84, y + 2, 2, sel ? WHITE : DIM, 0, sel ? INK : null);
+        RR.text(ctx, medals[ch.id] ? RR.MEDALS[medals[ch.id]] + '  BEST ' + times[ch.id].toFixed(1) + 's' : 'NOT CLEARED YET', 84, y + 18, 1, medals[ch.id] ? GOLD : DIM, 0);
+        if (medals[ch.id] === 3) golds++;
+      }
+      ch = RR.CHALLENGES[st.cur];
+      K.panel(ctx, 334, 52, 276, 262);
+      RR.text(ctx, ch.name, 472, 62, 3, GOLD, 0.5, INK);
+      wrapText(ctx, ch.desc, 346, 92, 252, 1, WHITE);
+      RR.text(ctx, 'GOLD', 360, 150, 2, GOLD, 0); RR.text(ctx, 'UNDER ' + ch.medals[0] + ' SEC', 590, 150, 2, WHITE, 1);
+      RR.text(ctx, 'SILVER', 360, 170, 2, '#d8e0f0', 0); RR.text(ctx, 'UNDER ' + ch.medals[1] + ' SEC', 590, 170, 2, WHITE, 1);
+      RR.text(ctx, 'BRONZE', 360, 190, 2, '#e0a070', 0); RR.text(ctx, 'JUST FINISH', 590, 190, 2, WHITE, 1);
+      K.bigFrog(ctx, 400, 296, 4, { dir: 1, color: look.color, skin: look.skin, hat: look.hat, pose: 'idle', t: ui.t });
+      RR.text(ctx, 'PLAYING AS', 446, 254, 1, DIM, 0);
+      RR.text(ctx, '< ' + (prof ? prof.name : 'GUEST') + ' >', 446, 266, 2, WHITE, 0);
+      RR.text(ctx, golds + ' / ' + RR.CHALLENGES.length + ' GOLD', 446, 288, 1, GOLD, 0);
+      K.hint(ctx, 'UP/DOWN: CHALLENGE   LEFT/RIGHT OR LB/RB: PROFILE   A: GO!   B: BACK');
+    }
+  };
+  function wrapText(ctx, txt, x, y, w, scale, col) {
+    var words = txt.split(' '), line = '', i, ln = 0;
+    for (i = 0; i < words.length; i++) {
+      if (RR.textWidth(line + words[i], scale) > w && line) { RR.text(ctx, line, x, y + ln * 9 * scale, scale, col, 0); ln++; line = ''; }
+      line += words[i] + ' ';
+    }
+    if (line) RR.text(ctx, line, x, y + ln * 9 * scale, scale, col, 0);
+  }
+
+  // ---------------------------------------------------------------- PROFILES
+  S.profiles = {
+    update: function (st) {
+      var list = RR.loadProfiles(), items = profileItems(list);
+      if (backPressed()) { sfx('back'); ui.go('main'); return; }
+      st.cur = Math.min(st.cur, items.length - 1);
+      K.listUpdate(st, items);
+    },
+    draw: function (ctx, st) {
+      var list = RR.loadProfiles(), items = profileItems(list), p = list[st.cur], y;
+      K.title(ctx, 'PROFILES');
+      K.panel(ctx, 40, 56, 250, 258); K.listDraw(ctx, st, items, 56, 68, 22, 2, 218);
+      K.panel(ctx, 306, 56, 294, 258);
+      if (p) {
+        K.bigFrog(ctx, 380, 190, 6, { dir: 1, color: p.color, skin: p.skin, hat: hatValue(p, p.hat), pose: 'idle', t: ui.t });
+        RR.text(ctx, p.name, 453, 70, 3, RR.COLORS[p.color].light, 0.5, INK);
+        y = 110;
+        [['MATCHES', p.stats.matches], ['WINS', p.stats.wins], ['ROUNDS', p.stats.rounds], ['KOS', p.stats.kos], ['OUTS', p.stats.deaths], ['CROAKS', p.stats.croaks]].forEach(function (r, i) {
+          RR.text(ctx, r[0], 456, y + i * 18, 1, DIM, 0); RR.text(ctx, String(r[1]), 590, y + i * 18 - 3, 2, WHITE, 1);
+        });
+        RR.text(ctx, p.hatGrid ? 'HAS A HAND-DRAWN HAT' : 'NO DRAWN HAT YET', 453, 290, 1, p.hatGrid ? GOLD : DIM, 0.5);
+      } else {
+        RR.text(ctx, 'PROFILES KEEP YOUR NAME,', 453, 120, 1, WHITE, 0.5);
+        RR.text(ctx, 'LOOK, DRAWN HAT AND STATS.', 453, 134, 1, WHITE, 0.5);
+        RR.text(ctx, 'PICK ONE IN THE LOBBY (TOP ROW).', 453, 160, 1, DIM, 0.5);
+        RR.text(ctx, 'UP TO ' + RR.MAX_PROFILES + ' PROFILES.', 453, 174, 1, DIM, 0.5);
+      }
+      K.hint(ctx, 'A: SELECT   B: BACK');
+    }
+  };
+  function profileItems(list) {
+    var items = list.map(function (p) { return { label: p.name, act: function () { ui.go('profile'); ui.st.id = p.id; } }; });
+    if (list.length < RR.MAX_PROFILES) items.push({ label: 'NEW PROFILE', act: function () { startNameEdit('', function (name) { var p = RR.addProfile(name); ui.go('profile'); ui.st.id = p.id; }, 'profiles'); } });
+    items.push({ label: 'BACK', act: function () { ui.go('main'); } });
+    return items;
+  }
+
+  // one profile: look, rename, draw hat, delete
+  S.profile = {
+    update: function (st) {
+      var p = RR.profileById(st.id);
+      if (!p) { ui.go('profiles'); return; }
+      if (backPressed()) { sfx('back'); ui.go('profiles'); return; }
+      if (st.cur !== 5) st.del = 0;
+      K.listUpdate(st, profileMenu(p, st));
+    },
+    draw: function (ctx, st) {
+      var p = RR.profileById(st.id);
+      if (!p) return;
+      K.title(ctx, p.name);
+      K.panel(ctx, 40, 56, 330, 200); K.listDraw(ctx, st, profileMenu(p, st), 56, 68, 26, 2, 298);
+      K.panel(ctx, 386, 56, 214, 200);
+      K.bigFrog(ctx, 493, 216, 7, { dir: -1, color: p.color, skin: p.skin, hat: hatValue(p, p.hat), pose: 'idle', t: ui.t, croak: (ui.t % 140) < 28 ? Math.sin((ui.t % 140) / 28 * Math.PI) : 0 });
+      if (st.del) RR.text(ctx, 'PRESS A AGAIN TO DELETE ' + p.name + ' FOR GOOD', W / 2, 270, 2, '#ff6070', 0.5, INK);
+      K.hint(ctx, 'LEFT/RIGHT: CHANGE   A: SELECT   B: BACK');
+    }
+  };
+  function profileMenu(p, st) {
+    function upd(fn) { return function () { RR.updateProfile(p.id, fn); }; }
+    function hats() { var out = [], h, tot = RR.lifetime(); for (h = 0; h < RR.HATS.length; h++) if (RR.hatUnlocked(h, tot)) out.push(h); if (p.hatGrid) out.push(RR.CUSTOM_HAT); return out; }
+    function cycHat(d) { return upd(function (q) { var o = hats(), k = o.indexOf(q.hat); q.hat = o[wrap((k < 0 ? 0 : k) + d, o.length)]; }); }
+    return [
+      { label: 'COLOR', value: function () { return RR.COLORS[p.color].name; }, left: upd(function (q) { q.color = wrap(q.color - 1, RR.COLORS.length); }), right: upd(function (q) { q.color = wrap(q.color + 1, RR.COLORS.length); }) },
+      { label: 'SKIN', value: function () { return RR.SKINS[p.skin]; }, left: upd(function (q) { q.skin = wrap(q.skin - 1, RR.SKINS.length); }), right: upd(function (q) { q.skin = wrap(q.skin + 1, RR.SKINS.length); }) },
+      { label: 'HAT', value: function () { return p.hat === RR.CUSTOM_HAT ? 'MY DRAWN HAT' : RR.HATS[p.hat]; }, left: cycHat(-1), right: cycHat(1) },
+      { label: 'RENAME', act: function () { startNameEdit(p.name, function (name) { RR.updateProfile(p.id, function (q) { q.name = RR.cleanName(name); }); ui.go('profile'); ui.st.id = p.id; ui.st.cur = 3; }, 'profile', p.id); } },
+      { label: 'DRAW A HAT', act: function () { ui.go('hatstudio'); ui.st.id = p.id; } },
+      { label: 'DELETE PROFILE', act: function () { if (st.del) { RR.deleteProfile(p.id); ui.go('profiles'); } else st.del = 1; } },
+      { label: 'BACK', act: function () { ui.go('profiles'); } }
+    ];
+  }
+
+  // ---------------------------------------------------------------- NAME ENTRY (pad: up/down letters; keyboard: just type)
+  function startNameEdit(name, done, backTo, backId) {
+    var chars = [], i, src = RR.cleanName(name || 'FROG');
+    for (i = 0; i < RR.NAME_MAX; i++) chars.push(i < src.length ? src.charAt(i) : ' ');
+    keyOnce(13); keyOnce(27);
+    ui.go('nameedit'); ui.st.chars = chars; ui.st.pos = 0; ui.st.done = done; ui.st.back = backTo; ui.st.backId = backId; I.takeTyped();
+  }
+  S.nameedit = {
+    update: function (st) {
+      var nav = I.anyNav(), typed = I.takeTyped(), i, c, k, cs = RR.NAME_CHARS;
+      for (i = 0; i < typed.length; i++) {
+        c = typed[i];
+        if (c === '\b') { st.pos = Math.max(0, st.pos - (st.chars[st.pos] === ' ' ? 1 : 0)); st.chars[st.pos] = ' '; }
+        else if (cs.indexOf(c) >= 0 && st.pos < RR.NAME_MAX) { st.chars[st.pos] = c; st.pos = Math.min(RR.NAME_MAX - 1, st.pos + 1); }
+      }
+      if (typed.length) { sfx('menuMove'); return; }
+      if (nav.x) { st.pos = wrap(st.pos + nav.x, RR.NAME_MAX); sfx('menuMove'); }
+      if (nav.y) { k = cs.indexOf(st.chars[st.pos]); st.chars[st.pos] = cs.charAt(wrap(k - nav.y, cs.length)); sfx('menuMove'); }
+      if (padPressed('x')) { st.chars[st.pos] = ' '; sfx('back'); }
+      if (padPressed('a') || padPressed('start') || keyOnce(13)) { sfx('confirm'); st.done(st.chars.join('')); return; }
+      if (padPressed('b') || keyOnce(27)) { sfx('back'); ui.go(st.back); if (st.backId) ui.st.id = st.backId; }
+    },
+    draw: function (ctx, st) {
+      var i, x0 = W / 2 - RR.NAME_MAX * 18, x;
+      K.title(ctx, 'NAME YOUR FROG');
+      K.panel(ctx, x0 - 20, 110, RR.NAME_MAX * 36 + 40, 90);
+      for (i = 0; i < RR.NAME_MAX; i++) {
+        x = x0 + i * 36;
+        ctx.fillStyle = i === st.pos ? 'rgba(125,255,74,0.25)' : 'rgba(255,255,255,0.06)'; ctx.fillRect(x, 124, 30, 40);
+        ctx.fillStyle = i === st.pos ? GREEN : DIM; ctx.fillRect(x, 164, 30, 2);
+        RR.text(ctx, st.chars[i] === ' ' ? '' : st.chars[i], x + 15, 132, 5, i === st.pos ? WHITE : '#c8d4e8', 0.5, INK);
+        if (i === st.pos && (ui.t & 16)) { RR.text(ctx, '^', x + 15, 114, 1, GREEN, 0.5); RR.text(ctx, 'V', x + 15, 170, 1, GREEN, 0.5); }
+      }
+      RR.text(ctx, 'PREVIEW: ' + RR.cleanName(st.chars.join('')), W / 2, 214, 2, GOLD, 0.5, INK);
+      K.hint(ctx, 'PAD: UP/DOWN LETTER, LEFT/RIGHT MOVE, X ERASE, A DONE, B CANCEL     KEYBOARD: TYPE, ENTER DONE, ESC CANCEL');
+    }
+  };
+  // Enter / Esc edges for the name screen (letters are typed, so the usual keyboard buttons are off here)
+  var keyHits = {};
+  if (root.addEventListener) root.addEventListener('keydown', function (e) { if ((e.keyCode === 13 || e.keyCode === 27) && !e.repeat) keyHits[e.keyCode] = true; });
+  function keyOnce(k) { var h = keyHits[k]; keyHits[k] = false; return !!h; }
+
+  // ---------------------------------------------------------------- HAT STUDIO (pixel editor for a profile's own hat)
+  var CELL = 12;
+  S.hatstudio = {
+    update: function (st) {
+      var p = RR.profileById(st.id), nav = I.anyNav(), g;
+      if (!p) { ui.go('profiles'); return; }
+      if (!st.grid) { st.grid = p.hatGrid ? JSON.parse(JSON.stringify(p.hatGrid)) : RR.blankHatGrid(); st.cx = 7; st.cy = 8; st.col = 4; st.clear = 0; }
+      g = st.grid;
+      if (I.anyPressed('b') || I.anyPressed('start')) { save(st, p); sfx('confirm'); ui.go('profile'); ui.st.id = p.id; ui.st.cur = 4; return; }
+      if (nav.x) st.cx = wrap(st.cx + nav.x, RR.HAT_W);
+      if (nav.y) st.cy = wrap(st.cy + nav.y, RR.HAT_H);
+      if (I.anyPressed('lb')) { st.col = wrap(st.col - 2, RR.HAT_PALETTE.length - 1) + 1; sfx('menuMove'); }
+      if (I.anyPressed('rb')) { st.col = wrap(st.col, RR.HAT_PALETTE.length - 1) + 1; sfx('menuMove'); }
+      if (K.anyHeld('a')) { if (g[st.cy][st.cx] !== st.col) { g[st.cy][st.cx] = st.col; sfx('menuMove'); } }
+      else if (K.anyHeld('x')) g[st.cy][st.cx] = 0;
+      if (K.anyHeld('y')) { if (++st.clear > 60) { st.grid = RR.blankHatGrid(); st.clear = 0; sfx('back'); } } else st.clear = 0;
+    },
+    draw: function (ctx, st) {
+      var p = RR.profileById(st.id), r, c, v, x0 = 60, y0 = 70, hat, i, px;
+      if (!p || !st.grid) return;
+      K.title(ctx, 'HAT STUDIO');
+      K.panel(ctx, x0 - 10, y0 - 10, RR.HAT_W * CELL + 20, RR.HAT_H * CELL + 20);
+      for (r = 0; r < RR.HAT_H; r++) for (c = 0; c < RR.HAT_W; c++) {
+        v = st.grid[r][c];
+        ctx.fillStyle = v ? RR.HAT_PALETTE[v] : ((r + c) & 1 ? '#202a3c' : '#1a2232'); ctx.fillRect(x0 + c * CELL, y0 + r * CELL, CELL, CELL);
+      }
+      // where the frog's eyes sit, for reference
+      ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(x0, y0 + RR.HAT_H * CELL, RR.HAT_W * CELL, 2);
+      ctx.fillStyle = (ui.t & 8) ? WHITE : INK; ctx.fillRect(x0 + st.cx * CELL - 1, y0 + st.cy * CELL - 1, CELL + 2, 2); ctx.fillRect(x0 + st.cx * CELL - 1, y0 + st.cy * CELL + CELL - 1, CELL + 2, 2);
+      ctx.fillRect(x0 + st.cx * CELL - 1, y0 + st.cy * CELL - 1, 2, CELL + 2); ctx.fillRect(x0 + st.cx * CELL + CELL - 1, y0 + st.cy * CELL - 1, 2, CELL + 2);
+      // palette
+      for (i = 1; i < RR.HAT_PALETTE.length; i++) {
+        px = x0 + (i - 1) * 15;
+        ctx.fillStyle = i === st.col ? WHITE : INK; ctx.fillRect(px - 2, 206, 15, 15);
+        ctx.fillStyle = RR.HAT_PALETTE[i]; ctx.fillRect(px, 208, 11, 11);
+      }
+      RR.text(ctx, 'LB / RB: COLOR', x0, 228, 1, DIM, 0);
+      if (st.clear > 0) { ctx.fillStyle = '#ff6070'; ctx.fillRect(x0, 240, Math.round(168 * st.clear / 60), 3); RR.text(ctx, 'CLEARING...', x0, 248, 1, '#ff6070', 0); }
+      // live preview on the frog
+      hat = RR.customHat(st.grid);
+      K.panel(ctx, 300, 60, 300, 250);
+      K.bigFrog(ctx, 400, 270, 8, { dir: 1, color: p.color, skin: p.skin, hat: hat, pose: 'idle', t: ui.t });
+      K.bigFrog(ctx, 540, 270, 3, { dir: -1, color: p.color, skin: p.skin, hat: hat, pose: (ui.t % 60) < 20 ? 'jump' : 'idle', t: ui.t });
+      RR.text(ctx, 'IN GAME SIZE', 540, 286, 1, DIM, 0.5);
+      K.hint(ctx, 'MOVE: STICK/D-PAD   A: PAINT (HOLD + MOVE)   X: ERASE   HOLD Y: CLEAR ALL   B / MENU: SAVE AND BACK');
+    }
+  };
+  function save(st, p) {
+    var empty = !RR.customHat(st.grid);
+    RR.updateProfile(p.id, function (q) { q.hatGrid = empty ? null : st.grid; if (!empty) q.hat = RR.CUSTOM_HAT; else if (q.hat === RR.CUSTOM_HAT) q.hat = 0; });
+  }
+
+  // ---------------------------------------------------------------- HAT RACK (all hats and how to unlock them)
+  S.hatrack = {
+    update: function (st) {
+      var nav = I.anyNav(), n = RR.HATS.length - 1;
+      if (backPressed() || I.anyPressed('a')) { sfx('back'); ui.go('main'); return; }
+      if (nav.x) { st.cur = wrap(st.cur + nav.x, n); sfx('menuMove'); }
+      if (nav.y) { st.cur = wrap(st.cur + nav.y * 8, n); sfx('menuMove'); }
+    },
+    draw: function (ctx, st) {
+      var tot = RR.lifetime(), h, x, y, ok, pr, sel, open = 0, cur;
+      K.title(ctx, 'HAT RACK');
+      for (h = 1; h < RR.HATS.length; h++) {
+        x = 46 + ((h - 1) % 8) * 70; y = 62 + Math.floor((h - 1) / 8) * 100; ok = RR.hatUnlocked(h, tot); sel = st.cur === h - 1;
+        if (ok) open++;
+        K.panel(ctx, x, y, 62, 88, sel ? 'rgba(40,70,40,0.95)' : null);
+        if (ok) K.bigFrog(ctx, x + 31, y + 66, 3, { dir: 1, color: (h * 3) % RR.COLORS.length, skin: 0, hat: h, pose: 'idle', t: ui.t + h * 20 });
+        else { ctx.globalAlpha = 0.35; K.bigFrog(ctx, x + 31, y + 66, 3, { dir: 1, color: 7, skin: 0, hat: 0, pose: 'idle', t: 0 }); ctx.globalAlpha = 1; RR.text(ctx, '?', x + 31, y + 14, 3, DIM, 0.5); }
+        RR.text(ctx, ok ? RR.HATS[h] : 'LOCKED', x + 31, y + 76, 1, ok ? WHITE : DIM, 0.5);
+      }
+      cur = st.cur + 1; pr = RR.hatProgress(cur, tot);
+      K.panel(ctx, 46, 270, 548, 44);
+      RR.text(ctx, RR.hatUnlocked(cur, tot) ? RR.HATS[cur] : 'LOCKED HAT', 60, 280, 2, GOLD, 0);
+      RR.text(ctx, pr ? pr.text + '   (' + pr.have + ' / ' + pr.need + ')' : 'AVAILABLE FROM THE START', 60, 300, 1, WHITE, 0);
+      RR.text(ctx, open + ' / ' + (RR.HATS.length - 1) + ' HATS', 580, 280, 2, WHITE, 1);
+      K.hint(ctx, 'MOVE: BROWSE   A / B: BACK        DRAW YOUR OWN HAT IN PROFILES');
+    }
+  };
 })(typeof window !== 'undefined' ? window : this);
 
 
