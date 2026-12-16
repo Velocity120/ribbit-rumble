@@ -1,11 +1,11 @@
-/* Ribbit Rumble v1.6.0 - production bundle (20 modules). Original code and assets. */
+/* Ribbit Rumble v1.7.0 - production bundle (22 modules). Original code and assets. */
 
 /* ---- src/core.js ---- */
 /* RIBBIT RUMBLE - core: namespace, constants, utils, storage, settings */
 (function (root) {
   'use strict';
   var RR = root.RR = root.RR || {};
-  RR.VERSION = '1.6.0';
+  RR.VERSION = '1.7.0';
   RR.W = 640; RR.H = 360;            // internal resolution (16:9)
   RR.TILE = 16; RR.COLS = 40; RR.ROWS = 22;
   RR.OY = 4;                          // vertical offset of the playfield on screen
@@ -3118,7 +3118,9 @@
   // ------------------------------------------------------------------ saved progress
   RR.storyProgress = function () {
     var p = RR.storage.get(SKEY, null) || {};
-    return { done: clamp(p.done | 0, 0, RR.MISSIONS.length), heroes: clamp(p.heroes | 0 || START_HEROES, START_HEROES, RR.HEROES.length),
+    var done = clamp(p.done | 0, 0, RR.MISSIONS.length);
+    // done = whole missions finished, part = zones already freed in the mission after those
+    return { done: done, part: done < RR.MISSIONS.length ? clamp(p.part | 0, 0, RR.MISSIONS[done].zones.length - 1) : 0, heroes: clamp(p.heroes | 0 || START_HEROES, START_HEROES, RR.HEROES.length),
       best: p.best || {}, seenIntro: !!p.seenIntro };
   };
   RR.saveStoryProgress = function (p) { RR.storage.set(SKEY, p); };
@@ -3157,15 +3159,20 @@
     this.heroOf = [];
     for (i = 0; i < this.n; i++) this.heroOf.push(this.pickHero(this.heroOf, -1));
     this.stats = { kills: 0, rescued: 0, deaths: 0, ticks: 0, unlocked: [] };
-    this.zone = 0; this.state = 'brief'; this.timer = 0; this.banner = ''; this.bannerT = 0; this.sub = ''; this.roundTicks = 999;
+    this.startZone = clamp(cfg.zone | 0, 0, this.mission.zones.length - 1);
+    this.cine = null; this.cineQ = [];
+    this.zone = this.startZone; this.state = 'brief'; this.timer = 0; this.banner = ''; this.bannerT = 0; this.sub = ''; this.roundTicks = 999;
     this.cam = { x: RR.W / 2, y: RR.H / 2, z: 1 };
     this.fx = []; this.strikes = []; this.bolts = []; this.pops = []; this.marks = []; this.drops = [];
     this.heli = { x: -120, y: 34, vx: 0, state: 'off', job: null, tx: 0, rope: 0, len: 0, queue: [], riding: [], t: 0, tilt: 0, gunT: 0, groundY: 0 };
-    this.buildZone(0);
+    this.buildZone(this.startZone);
     for (i = 0; i < this.n; i++) this.world.players[i].inHeli = true;   // the squad waits in the chopper until the drop
     this.cabin();
   }
   RR.Story = Story;
+  // the full-screen NEW HERO scene (drawn by hero-cine.js): length, when the shadow is revealed, when the superpower shows, when A skips
+  RR.CINE = { life: 250, reveal: 46, power: 96, skip: 40 };
+  RR.CINE_SFX = { strike: 'strike', inferno: 'ignite', dash: 'dash', slam: 'dash', vanish: 'vanish', shield: 'shield', thunder: 'thunder', quake: 'quake' };
   var P = Story.prototype;
 
   P.pickHero = function (taken, not) {
@@ -3630,6 +3637,11 @@
   // ------------------------------------------------------------------ main step
   P.update = function (getInput) {
     var w = this.world, i, p, src, inp, e, ev, k, alive, waiting, c, h = this.heli;
+    if (this.cine) {   // the whole battle holds its breath while a new hero is introduced
+      w.frozen = true;
+      if (++this.cine.t >= RR.CINE.life) this.cine = this.cineQ.shift() || null;
+      return;
+    }
     if (this.bannerT > 0) this.bannerT--;
     if (this.state === 'won' || this.state === 'failed') { this.timer++; this.updateCamera(); return; }
     if (this.state === 'brief') {
@@ -3726,6 +3738,7 @@
     var w, i, p, x, prevDead = [], prevOut = [], prevCharges = [];
     for (i = 0; i < this.n; i++) { p = this.world.players[i]; prevDead.push(p.dead && !p.inHeli); prevOut.push(!!p.out); prevCharges.push(p.charges); }
     this.buildZone(k);
+    if (this.mi === this.prog.done && k > this.prog.part) { this.prog.part = k; RR.saveStoryProgress(this.prog); }   // that strip of the continent is free now
     w = this.world;
     for (i = 0; i < this.n; i++) {
       p = w.players[i];
@@ -3829,15 +3842,20 @@
     w.sfx('rescue', c.x); w.rumble(p.idx, 0.6, 220);
     w.burst(c.x, c.y - 10, 18, { color: '#c8a050', speed: 2.6, life: 30, grav: 0.2, size: 2 });
     w.burst(c.x, c.y - 10, 12, { color: RR.COLORS[c.color].body, speed: 2.2, life: 26, grav: 0.1, size: 2, kind: 4 });
-    if (isNew) this.say('NEW HERO: ' + H.name, 'Y: ' + H.powerName + ' - ' + H.desc, 170);
+    if (isNew) {
+      H = { hi: hi, t: 0, n: prog.heroes, pi: p.pi };
+      if (this.cine) this.cineQ.push(H); else this.cine = H;
+      p.safeT = Math.max(p.safeT || 0, 75);
+      this.say('GO, ' + RR.HEROES[hi].name + '!', 'Y: ' + RR.HEROES[hi].powerName, 80);
+    }
     else this.say('FROG RESCUED! +1 LIFE', 'YOU ARE NOW ' + H.name + ' (Y: ' + H.powerName + ')', 130);
   };
 
   P.win = function () {
     var prog = this.prog, b = prog.best[this.mission.id];
     this.state = 'won'; this.timer = 0;
-    prog.done = Math.max(prog.done, this.mi + 1);
-    if (!b || this.stats.ticks < b) prog.best[this.mission.id] = this.stats.ticks;
+    if (this.mi + 1 > prog.done) { prog.done = this.mi + 1; prog.part = 0; }
+    if (this.startZone === 0 && (!b || this.stats.ticks < b)) prog.best[this.mission.id] = this.stats.ticks;
     RR.saveStoryProgress(prog);
   };
   P.retryCfg = function () { var c = {}, k; for (k in this.cfg) c[k] = this.cfg[k]; c.seed = 0; return c; };
@@ -3867,9 +3885,215 @@
     this.state = 'drop'; this.timer = 0;
     for (i = 0; i < this.n; i++) { p = w.players[i]; p.inHeli = true; this.heli.queue.push(p); }
     this.callHeli('drop', this.level.entry.x);
-    this.say(this.mission.name, 'ZONE 1 OF ' + this.mission.zones.length, 120);
+    this.say(this.mission.name, 'ZONE ' + (this.zone + 1) + ' OF ' + this.mission.zones.length, 120);
   };
   P.timeLeft = function () { return -1; };
+})(typeof window !== 'undefined' ? window : this);
+
+
+/* ---- src/globe.js ---- */
+/* RIBBIT RUMBLE - the campaign globe: a spinning pixel Earth the chopper flies over. Every mission owns a continent and every
+ * zone of it is a strip of that continent; freeing a strip opens the next one. Logic is headless, drawing needs a canvas. */
+(function (root) {
+  'use strict';
+  var RR = root.RR, TW = 360, TH = 180, D2R = Math.PI / 180;
+  var OCEAN = 0, LAND = 1, ICE = 2, STRIP = 10;
+
+  // coarse [lon, lat] outlines, drawn for this game
+  var SHAPES = {
+    namerica: [-168, 66, -156, 71, -128, 70, -110, 73, -95, 72, -82, 70, -80, 63, -93, 60, -92, 57, -82, 55, -79, 51, -77, 58, -70, 61, -64, 59, -56, 53, -60, 47, -66, 44, -70, 42, -75, 38, -76, 35, -81, 31, -80, 26, -82, 28, -84, 30, -90, 29, -97, 27, -97, 22, -94, 18, -90, 21, -87, 21, -88, 16, -83, 14, -83, 10, -78, 8, -80, 7, -86, 11, -94, 16, -105, 20, -110, 24, -114, 30, -118, 34, -124, 40, -124, 48, -131, 55, -140, 60, -150, 60, -158, 57, -165, 61],
+    samerica: [-78, 9, -72, 12, -62, 10, -52, 5, -50, 0, -44, -3, -35, -6, -37, -12, -39, -18, -42, -23, -48, -26, -54, -34, -58, -38, -63, -41, -66, -46, -69, -52, -73, -53, -75, -47, -73, -38, -71, -30, -70, -18, -76, -14, -81, -6, -80, 0, -77, 4],
+    africa: [-6, 35, 10, 37, 11, 34, 20, 31, 32, 31, 35, 28, 37, 21, 43, 12, 51, 12, 48, 5, 41, -2, 39, -8, 41, -15, 35, -20, 33, -26, 28, -33, 20, -35, 17, -30, 12, -18, 13, -9, 9, -1, 9, 4, 4, 6, -4, 5, -8, 4, -13, 8, -17, 14, -16, 21, -10, 30],
+    europe: [-9, 37, -9, 43, -1, 44, -4, 48, 2, 51, 8, 54, 9, 57, 13, 55, 20, 55, 24, 59, 30, 60, 24, 60, 22, 63, 25, 66, 18, 61, 17, 57, 12, 56, 6, 58, 6, 62, 14, 68, 26, 71, 40, 67, 45, 68, 60, 69, 60, 50, 50, 46, 48, 42, 40, 43, 37, 46, 31, 46, 28, 41, 23, 37, 20, 40, 13, 45, 18, 40, 16, 38, 10, 44, 3, 43, 0, 39, -5, 36],
+    nasia: [60, 69, 70, 73, 90, 75, 105, 77, 130, 72, 160, 70, 179, 68, 178, 63, 163, 60, 160, 53, 156, 57, 155, 60, 140, 58, 136, 54, 141, 50, 135, 46, 120, 48, 100, 48, 80, 48, 60, 50],
+    sasia: [60, 50, 80, 48, 100, 48, 120, 48, 135, 46, 130, 42, 127, 37, 122, 39, 120, 35, 121, 29, 114, 22, 108, 20, 108, 12, 103, 10, 103, 2, 99, 8, 97, 17, 90, 22, 85, 19, 80, 13, 77, 8, 73, 17, 70, 21, 62, 25, 56, 27, 50, 30, 56, 24, 59, 22, 52, 16, 44, 13, 39, 21, 35, 28, 35, 36, 27, 37, 28, 41, 41, 42, 48, 42, 50, 46],
+    australia: [114, -22, 122, -18, 130, -12, 136, -12, 140, -17, 142, -11, 146, -19, 153, -26, 150, -37, 145, -39, 138, -35, 131, -31, 118, -35, 115, -33],
+    greenland: [-73, 78, -60, 82, -30, 83, -20, 75, -25, 70, -42, 60, -52, 65, -55, 71],
+    britain: [-6, 50, 1, 51, 0, 54, -3, 58, -6, 57], madagascar: [44, -16, 50, -15, 47, -25, 44, -24], japan: [130, 32, 137, 34, 141, 36, 145, 44, 140, 43, 138, 37],
+    borneo: [109, 1, 114, 5, 118, 5, 116, -3, 110, -3], sumatra: [95, 5, 104, -2, 106, -6, 102, -5], newguinea: [131, -1, 141, -3, 150, -10, 143, -9, 138, -8], zealand: [167, -46, 173, -42, 175, -36, 178, -38, 172, -45]
+  };
+  // which continent each mission owns, where its strips meet, and where the chopper hovers over each strip
+  var OWN = [
+    { shape: 'samerica', land: 'SOUTH AMERICA', first: function (x, y) { return y > -17; }, at: [[-60, -5], [-62, -29]] },
+    { shape: 'namerica', land: 'NORTH AMERICA', first: function (x) { return x > -100; }, at: [[-86, 40], [-115, 54]] },
+    { shape: 'nasia', land: 'SIBERIA', first: function (x) { return x > 110; }, at: [[134, 63], [84, 60]] },
+    { shape: 'europe', land: 'EUROPE', first: function (x) { return x > 27; }, at: [[44, 56], [10, 49]] },
+    { shape: 'australia', land: 'AUSTRALIA', first: function (x) { return x < 133; }, at: [[123, -26], [143, -27]] }
+  ];
+  var THEME = { jungle: [64, 170, 72], factory: [150, 158, 178], ice: [206, 234, 255], sewer: [172, 150, 62], volcano: [226, 98, 48] };
+
+  var STRIPS = RR.STRIPS = [];
+  RR.MISSIONS.forEach(function (m, mi) {
+    m.zones.forEach(function (z, zi) { STRIPS.push({ mi: mi, zi: zi, theme: m.theme, land: OWN[mi].land, lon: OWN[mi].at[zi][0], lat: OWN[mi].at[zi][1] }); });
+  });
+  // strips are freed in order, so one number tells everything: how many are free
+  RR.stripsDone = function (prog) { for (var i = 0; i < STRIPS.length; i++) if (STRIPS[i].mi > prog.done || (STRIPS[i].mi === prog.done && STRIPS[i].zi >= prog.part)) return i; return STRIPS.length; };
+  RR.stripIndex = function (mi, zi) { for (var i = 0; i < STRIPS.length; i++) if (STRIPS[i].mi === mi && STRIPS[i].zi === zi) return i; return 0; };
+
+  // ------------------------------------------------------------------ the map texture (one cell per degree)
+  var MAP = null, EDGE = null, CLOUD = null;
+  function noise(x, y, s) {   // smooth value noise that wraps around in longitude
+    var n = Math.round(TW / s), gx = x / s, gy = y / s, x0 = Math.floor(gx), y0 = Math.floor(gy), fx = gx - x0, fy = gy - y0;
+    function h(a, b) { var v = Math.sin(((a % n) + n) % n * 127.1 + b * 311.7 + s * 7.3) * 43758.5453; return v - Math.floor(v); }
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    return (h(x0, y0) * (1 - fx) + h(x0 + 1, y0) * fx) * (1 - fy) + (h(x0, y0 + 1) * (1 - fx) + h(x0 + 1, y0 + 1) * fx) * fy;
+  }
+  function inside(P, x, y) {
+    var i, j, n = P.length, c = false;
+    for (i = 0, j = n - 2; i < n; j = i, i += 2) if ((P[i + 1] > y) !== (P[j + 1] > y) && x < (P[j] - P[i]) * (y - P[i + 1]) / (P[j + 1] - P[i + 1]) + P[i]) c = !c;
+    return c;
+  }
+  function build() {
+    var x, y, lon, lat, a, b, k, v, name, P, i, j, o, box = {}, B, yy, xx;
+    MAP = new Uint8Array(TW * TH); EDGE = new Uint8Array(TW * TH); CLOUD = new Uint8Array(TW * TH);
+    for (name in SHAPES) { P = SHAPES[name]; B = [999, -999, 999, -999]; for (i = 0; i < P.length; i += 2) { B[0] = Math.min(B[0], P[i]); B[1] = Math.max(B[1], P[i]); B[2] = Math.min(B[2], P[i + 1]); B[3] = Math.max(B[3], P[i + 1]); } box[name] = B; }
+    for (y = 0; y < TH; y++) for (x = 0; x < TW; x++) {
+      lon = x - 180 + 0.5; lat = 90 - y - 0.5; k = y * TW + x;
+      a = lon + (noise(x, y, 5) - 0.5) * 4; b = lat + (noise(x + 90, y + 40, 5) - 0.5) * 3; v = OCEAN;
+      for (name in SHAPES) {
+        B = box[name]; if (a < B[0] || a > B[1] || b < B[2] || b > B[3] || !inside(SHAPES[name], a, b)) continue;
+        v = name === 'greenland' ? ICE : LAND;
+        for (i = 0; i < OWN.length; i++) if (OWN[i].shape === name) { j = OWN[i].first(a, b) ? 0 : 1; v = STRIP + RR.stripIndex(i, j); }
+        if (v >= STRIP) break;
+      }
+      if (lat < -72 + noise(x, 3, 12) * 8 || lat > 85) v = ICE;
+      MAP[k] = v;
+      if (v === OCEAN && noise(x, y * 1.6, 15) * 0.65 + noise(x, y * 1.6, 5) * 0.35 > 0.66) CLOUD[k] = 1;
+    }
+    for (y = 1; y < TH - 1; y++) for (x = 0; x < TW; x++) {
+      k = y * TW + x; v = MAP[k]; o = 0;
+      for (i = 0; i < 4; i++) { xx = (x + [1, -1, 0, 0][i] + TW) % TW; yy = y + [0, 0, 1, -1][i]; if (MAP[yy * TW + xx] !== v) o = 1; }
+      EDGE[k] = o;
+    }
+  }
+  RR.globeAt = function (lon, lat) {   // what lies under a point: -2 ocean, -1 other land, else the strip number
+    if (!MAP) build();
+    var x = ((Math.floor(lon + 180) % TW) + TW) % TW, y = RR.clamp(Math.floor(90 - lat), 0, TH - 1), v = MAP[y * TW + x];
+    return v >= STRIP ? v - STRIP : (v === OCEAN ? -2 : -1);
+  };
+  function wrap(d) { return ((d + 540) % 360 + 360) % 360 - 180; }
+  function dist(lo1, la1, lo2, la2) {
+    var c = Math.sin(la1 * D2R) * Math.sin(la2 * D2R) + Math.cos(la1 * D2R) * Math.cos(la2 * D2R) * Math.cos((lo1 - lo2) * D2R);
+    return Math.acos(RR.clamp(c, -1, 1)) / D2R;
+  }
+  RR.globeDist = dist;
+
+  // ------------------------------------------------------------------ flying
+  RR.globeNew = function (i) { var s = STRIPS[i]; return { lon: s.lon, lat: s.lat, vx: 0, vy: 0, dir: 1, tilt: 0, sel: i, auto: -1 }; };
+  // mx, my: the stick (my down = south). open = how many strips may be played. Idle choppers settle over the nearest open strip.
+  RR.globeStep = function (g, mx, my, open) {
+    var i, s, d, best = -1, bd = 999, dx, dy, len, v, cosl = Math.max(0.42, Math.cos(g.lat * D2R)), fly = Math.abs(mx) > 0.15 || Math.abs(my) > 0.15;
+    if (fly) {
+      g.auto = -1; len = Math.max(1, Math.sqrt(mx * mx + my * my));
+      g.vx += (mx / len * 1.25 - g.vx) * 0.12; g.vy += (-my / len * 1.25 - g.vy) * 0.12;
+    } else {
+      for (i = 0; i < STRIPS.length; i++) { if (i >= open && i !== g.auto) continue; d = dist(g.lon, g.lat, STRIPS[i].lon, STRIPS[i].lat); if (d < bd) { bd = d; best = i; } }
+      if (g.auto >= 0) { best = g.auto; bd = dist(g.lon, g.lat, STRIPS[best].lon, STRIPS[best].lat); }
+      if (best >= 0 && (g.auto >= 0 || bd < 18)) {
+        s = STRIPS[best]; dx = wrap(s.lon - g.lon) * cosl; dy = s.lat - g.lat; len = Math.sqrt(dx * dx + dy * dy) || 1;
+        v = Math.min(g.auto >= 0 ? 2.1 : 0.7, len * 0.09);
+        g.vx += (dx / len * v - g.vx) * 0.2; g.vy += (dy / len * v - g.vy) * 0.2;
+        if (g.auto >= 0 && len < 1) g.auto = -1;
+      } else { g.vx *= 0.9; g.vy *= 0.9; }
+    }
+    g.lon = wrap(g.lon + g.vx / cosl); g.lat = RR.clamp(g.lat + g.vy, -64, 72);
+    if (Math.abs(g.vx) > 0.12) g.dir = g.vx > 0 ? 1 : -1;
+    g.tilt += (RR.clamp(Math.abs(g.vx) * 0.2, 0, 0.26) * g.dir - g.tilt) * 0.15;
+    // the strip below (or the closest one, when the chopper is just off the coast)
+    i = RR.globeAt(g.lon, g.lat);
+    if (i < 0) { bd = 12; for (d = 0; d < STRIPS.length; d++) { v = dist(g.lon, g.lat, STRIPS[d].lon, STRIPS[d].lat); if (v < bd) { bd = v; i = d; } } }
+    g.sel = i < 0 ? -1 : i;
+  };
+  // the next strip for the X button: the one to free first, then round all the open ones
+  RR.globeNext = function (g, open) {
+    var from = g.auto >= 0 ? g.auto : g.sel;
+    if (from < 0 || from >= open) return open - 1;
+    return (from + 1) % open;
+  };
+
+  // ------------------------------------------------------------------ drawing
+  var N = 152, cell = null, cv = null, cx2, img;
+  function setup() {
+    var x, y, u, v, r2, k, sh;
+    cv = document.createElement('canvas'); cv.width = cv.height = N; cx2 = cv.getContext('2d'); img = cx2.createImageData(N, N);
+    cell = new Float32Array(N * N * 4);
+    for (y = 0; y < N; y++) for (x = 0; x < N; x++) {
+      u = (x + 0.5 - N / 2) / (N / 2); v = (N / 2 - y - 0.5) / (N / 2); r2 = u * u + v * v; k = (y * N + x) * 4;
+      if (r2 >= 1) { cell[k + 2] = -1; continue; }
+      cell[k] = u; cell[k + 1] = v; cell[k + 2] = Math.sqrt(1 - r2);
+      sh = u * -0.42 + v * 0.48 + cell[k + 2] * 0.77;          // light from the upper left, in a few flat steps
+      cell[k + 3] = 0.42 + Math.round(RR.clamp(sh, 0, 1) * 6) / 6 * 0.66;
+    }
+  }
+  // screen position of a point on a globe of radius R that is turned to (g.lon, g.lat); z > 0 = on our side
+  RR.globeProject = function (g, lon, lat, R) {
+    var a = (lon - g.lon) * D2R, b = lat * D2R, c = Math.cos(g.lat * D2R), s = Math.sin(g.lat * D2R), x = Math.cos(b) * Math.sin(a), zz = Math.cos(b) * Math.cos(a), yy = Math.sin(b);
+    return { x: x * R, y: -(yy * c - zz * s) * R, z: zz * c + yy * s };
+  };
+  // o: { t, done, open, lib: {from, t}, sel }
+  RR.drawGlobe = function (ctx, g, cx, cy, R, o) {
+    var i, k, n = N * N, px, x, y, z, yy, zz, lat, lon, tx, ty, m, v, e, sh, r, gr, b, c = Math.cos(g.lat * D2R), s = Math.sin(g.lat * D2R), T = [], st, q, pulse = 0.5 + 0.5 * Math.sin(o.t * 0.1), cl = Math.floor(o.t * 0.06), p, d, lib = o.lib;
+    if (!MAP) build();
+    if (!cell) setup();
+    px = img.data;
+    for (i = 0; i < STRIPS.length; i++) T.push(THEME[STRIPS[i].theme]);
+    if (RR.settings && RR.settings.perfMode && (o.t & 1)) n = 0;   // performance mode: repaint the planet every other frame
+    for (i = 0; i < n; i++) {
+      k = i * 4; z = cell[k + 2];
+      if (z < 0) { px[k + 3] = 0; continue; }
+      x = cell[k]; y = cell[k + 1]; sh = cell[k + 3];
+      yy = y * c + z * s; zz = z * c - y * s;
+      lat = Math.asin(yy > 1 ? 1 : yy < -1 ? -1 : yy) / D2R; lon = g.lon + Math.atan2(x, zz) / D2R;
+      tx = Math.floor(lon + 180) % TW; if (tx < 0) tx += TW; ty = Math.floor(90 - lat); if (ty < 0) ty = 0; else if (ty >= TH) ty = TH - 1;
+      m = ty * TW + tx; v = MAP[m]; e = EDGE[m];
+      if (v === OCEAN) {
+        if (CLOUD[ty * TW + (tx + cl) % TW]) { r = 150; gr = 190; b = 222; } else if (e) { r = 60; gr = 140; b = 186; } else { r = 24; gr = 82; b = 138; }
+      } else if (v === LAND) { r = 62; gr = 128; b = 74; if (e) { r = 44; gr = 98; b = 58; } }
+      else if (v === ICE) { r = 214; gr = 232; b = 244; }
+      else {
+        st = v - STRIP; q = st < o.done;
+        if (lib && st >= lib.from && st < o.done) { d = dist(lon, lat, STRIPS[st].lon, STRIPS[st].lat); q = d < (lib.t - 20) * 0.8; if (Math.abs(d - (lib.t - 20) * 0.8) < 3) { r = gr = b = 255; } else r = -1; } else r = -1;
+        if (r < 0) {
+          if (q) { r = 92; gr = 214; b = 76; if (((tx + ty) >> 1) % 5 === 0) { r = 72; gr = 188; b = 62; } if (e) { r = 224; gr = 255; b = 190; } }
+          else if (st < o.open) { p = T[st]; d = pulse * 0.45; r = p[0] * (1 - d) + 255 * d; gr = p[1] * (1 - d) + 214 * d; b = p[2] * (1 - d) + 74 * d; if (e) { r = 255; gr = 214; b = 74; } }
+          else { r = 92; gr = 44; b = 56; if ((tx + ty) % 6 < 2) { r = 58; gr = 30; b = 44; } if (e) { r = 24; gr = 14; b = 26; } }   // held by the toads: dark red hatching
+          if (st === o.sel && e) { r = gr = b = 255; }
+        }
+      }
+      px[k] = r * sh; px[k + 1] = gr * sh; px[k + 2] = b * sh; px[k + 3] = 255;
+    }
+    if (n) cx2.putImageData(img, 0, 0);
+    // a thin blue air glow, then the planet
+    ctx.globalAlpha = 0.16; RR.disc(ctx, cx, cy, Math.round(R + 7), '#6ac8ff'); ctx.globalAlpha = 0.3; RR.disc(ctx, cx, cy, Math.round(R + 3), '#8fd8ff'); ctx.globalAlpha = 1;
+    i = ctx.imageSmoothingEnabled; ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(cv, Math.round(cx - R), Math.round(cy - R), Math.round(R * 2), Math.round(R * 2));
+    ctx.imageSmoothingEnabled = i;
+    // flags on the free strips, a bouncing marker on the one to play, locks on the rest
+    for (i = 0; i < STRIPS.length; i++) {
+      p = RR.globeProject(g, STRIPS[i].lon, STRIPS[i].lat, R); if (p.z < 0.12) continue;
+      x = Math.round(cx + p.x); y = Math.round(cy + p.y);
+      if (i < o.done && !(lib && i >= lib.from && lib.t < 60)) {
+        ctx.fillStyle = '#141a24'; ctx.fillRect(x - 1, y - 18, 3, 19); ctx.fillRect(x + 1, y - 19, 14, 10); ctx.fillStyle = '#ffffff'; ctx.fillRect(x, y - 17, 1, 17);
+        ctx.fillStyle = '#7dff4a'; k = Math.floor(o.t / 10 + i) % 2; ctx.fillRect(x + 2, y - 18 + k, 12, 8 - k); ctx.fillStyle = '#2a7a2c'; ctx.fillRect(x + 6, y - 16, 4, 4);
+      } else if (i < o.open) {
+        k = Math.round(Math.abs(Math.sin(o.t * 0.09)) * 6); ctx.fillStyle = '#141a24'; ctx.fillRect(x - 6, y - 19 - k, 13, 9); ctx.fillRect(x - 3, y - 11 - k, 7, 6);
+        ctx.fillStyle = '#ffd24a'; ctx.fillRect(x - 5, y - 18 - k, 11, 4); ctx.fillRect(x - 3, y - 14 - k, 7, 3); ctx.fillRect(x - 1, y - 11 - k, 3, 4);
+      } else {
+        ctx.fillStyle = '#141a24'; ctx.fillRect(x - 5, y - 5, 11, 9); ctx.fillRect(x - 4, y - 10, 9, 6); ctx.fillStyle = '#c0c8d8'; ctx.fillRect(x - 4, y - 4, 9, 7); ctx.fillRect(x - 3, y - 9, 2, 5); ctx.fillRect(x + 2, y - 9, 2, 5); ctx.fillRect(x - 2, y - 9, 5, 1);
+        ctx.fillStyle = '#141a24'; ctx.fillRect(x, y - 2, 1, 3);
+      }
+    }
+    // the next strip is round the back: an arrow on the rim shows which way to fly
+    if (o.target >= 0) {
+      p = RR.globeProject(g, STRIPS[o.target].lon, STRIPS[o.target].lat, 1);
+      if (p.z < 0.12) {
+        d = Math.sqrt(p.x * p.x + p.y * p.y) || 1; k = R + 12 + Math.sin(o.t * 0.15) * 3;
+        ctx.save(); ctx.translate(cx + p.x / d * k, RR.clamp(cy + p.y / d * k, 26, 252)); ctx.rotate(Math.atan2(p.y, p.x));
+        ctx.fillStyle = '#141a24'; ctx.beginPath(); ctx.moveTo(13, 0); ctx.lineTo(-8, -11); ctx.lineTo(-8, 11); ctx.fill();
+        ctx.fillStyle = '#ffd24a'; ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(-6, -8); ctx.lineTo(-6, 8); ctx.fill(); ctx.restore();
+      }
+    }
+  };
 })(typeof window !== 'undefined' ? window : this);
 
 
@@ -4724,6 +4948,7 @@
     ctx.restore();
   }
 
+  RR.drawBomber = drawBomber;
   function drawCage(ctx, c, tick) {
     var x = Math.round(c.x), y = Math.round(c.y), k, bob = (Math.floor((tick + c.x) / 12) % 2), help = ((tick + c.x * 3) % 150) < 60;
     if (c.open) return;
@@ -4884,6 +5109,130 @@
 })(typeof window !== 'undefined' ? window : this);
 
 
+/* ---- src/hero-cine.js ---- */
+/* RIBBIT RUMBLE - the full-screen NEW HERO scene: the frog storms in as a shadow, is revealed, and shows off its superpower */
+(function (root) {
+  'use strict';
+  var RR = root.RR, W = RR.W, H = RR.H, OL = '#0b0f18', buf = null, bx;
+  var C = RR.CINE;
+
+  function ease(p) { p = RR.clamp(p, 0, 1); return 1 - (1 - p) * (1 - p) * (1 - p); }
+  function frog(ctx, hero, x, y, s, o) {
+    var k, a = { dir: 1, color: hero.color, skin: hero.skin, hat: hero.hat, pose: 'idle', t: 10, item: RR.WEAPONS[hero.gun] };
+    for (k in o) a[k] = o[k];
+    ctx.save(); ctx.translate(Math.round(x), Math.round(y)); ctx.scale(s, s); RR.drawFrog(ctx, 0, 0, a); ctx.restore();
+  }
+  function shadowFrog(ctx, hero, x, y, s, o, col) {
+    if (!buf) { buf = document.createElement('canvas'); buf.width = W; buf.height = H; bx = buf.getContext('2d'); }
+    bx.globalCompositeOperation = 'source-over'; bx.clearRect(0, 0, W, H); bx.imageSmoothingEnabled = false;
+    frog(bx, hero, x, y, s, o);
+    bx.globalCompositeOperation = 'source-in'; bx.fillStyle = col; bx.fillRect(0, 0, W, H);
+    ctx.drawImage(buf, 0, 0);
+  }
+  function ring(ctx, x, y, r, w, col, flat) {
+    if (r <= 0) return;
+    ctx.save(); ctx.translate(x, y); ctx.scale(1, flat || 1); ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+  }
+  function boom(ctx, x, y, t) {   // a chunky explosion, t = 0..24
+    if (t < 0 || t > 24) return;
+    var r = 8 + t * 2.2; ctx.globalAlpha = 1 - t / 26;
+    RR.disc(ctx, Math.round(x), Math.round(y), Math.round(r), '#ff7a2a'); RR.disc(ctx, Math.round(x), Math.round(y - 4), Math.round(r * 0.7), '#ffd24a'); if (t < 10) RR.disc(ctx, Math.round(x), Math.round(y - 6), Math.round(r * 0.45), '#ffffff');
+    ctx.globalAlpha = 1;
+  }
+
+  // hi: hero number, t: 0..C.life, n: how many heroes are unlocked now
+  RR.drawHeroCine = function (ctx, hi, t, n) {
+    var hero = RR.HEROES[hi], c = RR.COLORS[hero.color], i, k, x, y, a, u = t - C.power, r = t - C.reveal, out = C.life - t, pw = hero.power;
+    var fx = -170 + 360 * ease((t - 8) / 26), fy = 322, s = 11, pose = t < 34 ? 'run' : 'idle', alpha = 1, shake = 0, o = {}, front = null, size, wipe;
+    if (r >= 0 && r < 12) shake = 6 - r / 2;
+    // ---- the superpower moves the frog itself
+    if (u >= 0) {
+      if (pw === 'dash') { k = u % 46; x = fx; if (k < 14) fx += k * k * 4; else if (k < 30) fx = -190 + (x + 190) * ease((k - 14) / 16); pose = k < 30 ? 'run' : 'idle'; o.dashing = k < 30; }
+      else if (pw === 'slam') { if (u < 20) { fy -= u * u * 1.0; pose = 'jump'; } else if (u < 30) { fy = -60 + (u - 20) * 38.2; pose = 'fall'; } else { pose = u < 44 ? 'land' : 'idle'; shake = Math.max(shake, 12 - (u - 30) * 0.6); } }
+      else if (pw === 'vanish') { alpha = 0.12 + 0.88 * Math.abs(Math.cos(Math.min(u, 88) * Math.PI / 44)); }
+      else if (pw === 'quake') { o.croak = 0.5 + 0.5 * Math.abs(Math.sin(u * 0.16)); shake = Math.max(shake, u < 90 ? 4 : 0); }
+      else if (pw === 'thunder') { o.aimUp = true; o.croak = u < 60 ? 0.8 : 0; }
+      else if (pw === 'strike') { shake = Math.max(shake, u > 26 && u < 80 ? 3 : 0); }
+    }
+    if (!(RR.settings && RR.settings.shake > 0)) shake = 0;
+
+    ctx.save();
+    // ---- wipe in / wipe out along a slanted edge
+    wipe = t < 14 ? ease(t / 14) : 1;
+    ctx.beginPath();
+    if (out < 14) { x = (1 - out / 14) * (W + 140) - 70; ctx.moveTo(x + 70, 0); ctx.lineTo(W + 80, 0); ctx.lineTo(W + 80, H); ctx.lineTo(x - 70, H); }
+    else { x = wipe * (W + 140) - 70; ctx.moveTo(-80, 0); ctx.lineTo(x + 70, 0); ctx.lineTo(x - 70, H); ctx.lineTo(-80, H); }
+    ctx.closePath(); ctx.clip();
+    if (shake > 0) ctx.translate(Math.round(Math.sin(t * 2.3) * shake), Math.round(Math.cos(t * 3.1) * shake));
+    // ---- backdrop: slanted bands in the hero's colours, a turning sunburst, speed lines
+    ctx.fillStyle = OL; ctx.fillRect(-20, -20, W + 40, H + 40);
+    for (i = -3; i < 12; i++) {
+      x = i * 80 + (t * 3) % 160; ctx.fillStyle = i & 1 ? c.dark : OL; ctx.globalAlpha = r >= 0 ? 0.75 : 0.35;
+      if (((i % 2) + 2) % 2) { ctx.beginPath(); ctx.moveTo(x + 70, -20); ctx.lineTo(x + 150, -20); ctx.lineTo(x + 10, H + 20); ctx.lineTo(x - 70, H + 20); ctx.fill(); }
+    }
+    if (r >= 0) {
+      ctx.globalAlpha = 0.34; ctx.fillStyle = c.body;
+      for (i = 0; i < 12; i++) { a = i * Math.PI / 6 + t * 0.006; ctx.beginPath(); ctx.moveTo(190, 210); ctx.lineTo(190 + Math.cos(a) * 620, 210 + Math.sin(a) * 620); ctx.lineTo(190 + Math.cos(a + 0.24) * 620, 210 + Math.sin(a + 0.24) * 620); ctx.fill(); }
+    }
+    ctx.globalAlpha = 0.5; ctx.fillStyle = c.light;
+    for (i = 0; i < 26; i++) { x = W - ((RR.hash2(i, 5) * W + t * (9 + RR.hash2(i, 2) * 14)) % (W + 120)); ctx.fillRect(Math.round(x), Math.round(RR.hash2(i, 8) * H), 30 + Math.round(RR.hash2(i, 4) * 70), 1 + (i % 3 === 0 ? 1 : 0)); }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(8,12,20,0.55)'; ctx.fillRect(-20, 322, W + 40, 60);
+
+    // ---- effects behind the frog
+    if (u >= 0) {
+      if (pw === 'inferno') for (i = 0; i < 84; i++) {
+        k = (u * 2.2 + RR.hash2(i, 1) * 90) % 90; a = RR.hash2(i, 3) * Math.PI * 2; x = 190 + Math.cos(a) * Math.min(250, u * 8) * (0.45 + RR.hash2(i, 6) * 0.65); y = 322 - k * 2.6; size = Math.round((1 - k / 90) * 28);
+        if (size > 1) { RR.disc(ctx, Math.round(x), Math.round(y), size, i % 3 ? '#ff6a1a' : '#e02a1a'); RR.disc(ctx, Math.round(x), Math.round(y + 3), Math.round(size * 0.6), '#ffd24a'); }
+      }
+      if (pw === 'shield') { k = ease(u / 16); ctx.globalAlpha = 0.2; RR.disc(ctx, 190, 210, Math.round(165 * k), '#9fe8ff'); ctx.globalAlpha = 1; }
+      if (pw === 'slam' && u >= 30) for (i = 0; i < 3; i++) ring(ctx, 190, 322, (u - 30 - i * 8) * 13, 8 - i * 2, i ? c.light : '#ffffff', 0.22);
+      if (pw === 'quake') for (i = 0; i < 4; i++) { k = (u * 5 + i * 80) % 320; ctx.globalAlpha = 1 - k / 320; ring(ctx, 190, 250, k, 6, i & 1 ? c.light : '#ffffff'); } ctx.globalAlpha = 1;
+      if (o.dashing) for (i = 4; i > 0; i--) { ctx.globalAlpha = 0.5 - i * 0.1; shadowFrog(ctx, hero, fx - i * 44, fy, s, { pose: 'run', t: t }, c.light); } ctx.globalAlpha = 1;
+    }
+    // ---- the frog: a shadow with a bright rim first, then in full colour
+    o.pose = pose; o.t = pose === 'run' ? t : 10 + (t % 80);
+    if (r < 0) {
+      k = ease((t - 8) / 24); ctx.globalAlpha = 0.35; RR.disc(ctx, 190, 220, Math.round(190 * k), c.body); ctx.globalAlpha = 0.5; RR.disc(ctx, 190, 220, Math.round(130 * k), c.light); ctx.globalAlpha = 1;
+      shadowFrog(ctx, hero, fx - 5, fy - 4, s, o, '#ffffff'); shadowFrog(ctx, hero, fx, fy, s, o, OL);
+    }
+    else { ctx.globalAlpha = alpha; if (alpha < 0.9) { shadowFrog(ctx, hero, fx, fy, s, o, c.body); } else { shadowFrog(ctx, hero, fx - 5, fy + 2, s, o, OL); frog(ctx, hero, fx, fy, s, o); } ctx.globalAlpha = 1; }
+    // ---- effects in front
+    if (u >= 0) {
+      if (pw === 'strike') {
+        for (i = 0; i < 3; i++) { ctx.save(); ctx.translate(-120 + u * 11 - i * 130, 66 + i * 26 + Math.sin(u * 0.2 + i) * 4); ctx.scale(2, 2); RR.drawBomber(ctx, 0, 0, 1, t); ctx.restore(); }
+        for (i = 0; i < 7; i++) boom(ctx, 40 + i * 94, 318 - (i % 2) * 16, u - 26 - i * 7);
+      } else if (pw === 'thunder') {
+        for (i = 0; i < 4; i++) {
+          k = (u + i * 13) % 34; if (k > 11) continue;
+          x = 60 + RR.hash2(i, Math.floor((u + i * 13) / 34)) * 520; ctx.globalAlpha = 1 - k / 12;
+          ctx.beginPath(); ctx.moveTo(x, 0); for (a = 1; a <= 8; a++) ctx.lineTo(x + (RR.hash2(a, i + Math.floor(u / 34)) - 0.5) * 70, a * 40); ctx.strokeStyle = '#6ad0ff'; ctx.lineWidth = 9; ctx.stroke(); ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3; ctx.stroke(); ctx.globalAlpha = 1;
+        }
+      } else if (pw === 'shield') { k = ease(u / 16); ring(ctx, 190, 210, 165 * k + Math.sin(t * 0.2) * 2, 5, '#c8f4ff'); ctx.fillStyle = '#ffffff'; if (u > 12) { ctx.fillRect(86, 120, 12, 26); ctx.fillRect(98, 104, 14, 12); } }
+      else if (pw === 'vanish') for (i = 0; i < 14; i++) { k = (u * 1.3 + i * 11) % 70; ctx.globalAlpha = 0.45 * (1 - k / 70); RR.disc(ctx, Math.round(190 + (RR.hash2(i, 4) - 0.5) * 230), Math.round(300 - k * 2.4), Math.round(10 + k * 0.3), c.light); ctx.globalAlpha = 1; }
+    }
+    ctx.restore();
+
+    // ---- letterbox and words
+    k = Math.round(24 * ease(t / 14) * ease(out / 14)); ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, W, k); ctx.fillRect(0, H - k, W, k);
+    if (r >= 0 && out > 10) {
+      x = 474; size = RR.textWidth(hero.name, 5) < 310 ? 5 : (RR.textWidth(hero.name, 4) < 310 ? 4 : 3); a = 1 + 2.6 * (1 - ease(r / 9));
+      ctx.fillStyle = 'rgba(8,12,20,0.72)'; ctx.fillRect(Math.round(x - 162 * ease(r / 8)), 104, Math.round(324 * ease(r / 8)), 128);
+      ctx.fillStyle = c.body; ctx.fillRect(Math.round(x - 162 * ease(r / 8)), 104, Math.round(324 * ease(r / 8)), 3); ctx.fillRect(Math.round(x - 162 * ease(r / 8)), 229, Math.round(324 * ease(r / 8)), 3);
+      RR.text(ctx, 'NEW HERO!', x, 78, 3, (t & 8) ? '#ffd24a' : '#ffffff', 0.5, OL);
+      ctx.save(); ctx.translate(x, 132); ctx.scale(a, a); RR.text(ctx, hero.name, 0, -size * 4, size, c.light, 0.5, OL); ctx.restore();
+      if (r > 16) RR.text(ctx, 'WEAPON: ' + RR.WEAPONS[hero.gun].name, x, 164, 1, '#c8d4e8', 0.5, OL);
+      if (u >= -8) { RR.text(ctx, 'Y: ' + hero.powerName, x, 184, 2, '#ffd24a', 0.5, OL); RR.text(ctx, hero.desc, x, 208, 1, '#ffffff', 0.5, OL); }
+      for (i = 0; i < RR.HEROES.length; i++) { ctx.fillStyle = OL; ctx.fillRect(x - 64 + i * 16, 244, 12, 12); ctx.fillStyle = i < n ? RR.COLORS[RR.HEROES[i].color].body : '#2a3244'; ctx.fillRect(x - 63 + i * 16, 245, 10, 10); if (i === hi && (t & 8)) { ctx.fillStyle = '#ffffff'; ctx.fillRect(x - 63 + i * 16, 245, 10, 10); } }
+      if (t > C.skip) RR.text(ctx, 'A: SKIP', W - 10, H - 16, 1, '#8fa0b8', 1);
+    }
+    // ---- one soft flash on entry and one on the reveal
+    a = t < 8 ? (8 - t) / 10 : (r >= 0 && r < 10 ? (10 - r) / 13 : 0);
+    if (a > 0) { ctx.globalAlpha = a; ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; }
+  };
+})(typeof window !== 'undefined' ? window : this);
+
+
 /* ---- src/audio.js ---- */
 /* RIBBIT RUMBLE - fully synthesized audio (Web Audio API): sound effects + chiptune sequencer. No audio files. */
 (function (root) {
@@ -5039,7 +5388,25 @@
   };
 
   // ------------------------------------------------------------------ music (16th-note step sequencer)
+  // one original 2-bar theme per story hero, played once over the full-screen NEW HERO scene; 'end' is the closing chord
+  function theme(bpm, root, wave, vol, lead, bass, drums, end) { return { bpm: bpm, root: root, wave: wave, vol: vol, lead: lead, bass: bass, drums: drums, end: end, once: true }; }
   var TRACKS = {
+    hero_croak: theme(138, 110, 'square', 0.11, [0, _, 0, 0, 4, _, 0, _, 7, _, _, _, 4, _, 7, _, 12, _, 11, _, 9, _, 7, _, 14, _, _, 14, 16, _, 14, _],
+      [0, _, _, 0, _, _, 0, _, 4, _, _, 4, _, _, 4, _, 5, _, _, 5, _, _, 5, _, 7, _, _, 7, 7, _, 7, _], 'k-s-k-s-k-s-ksssk-s-k-s-ksskssss', [0, 4, 7, 12]),
+    hero_blaze: theme(150, 98, 'sawtooth', 0.08, [0, _, 3, 0, _, 5, _, 6, 5, 3, 0, _, -2, _, 0, _, 12, _, 10, 12, _, 8, _, 7, 8, 7, 5, _, 3, 5, 6, 7],
+      [0, 0, _, 0, 0, _, 0, _, 0, 0, _, 0, -2, _, -2, _, -4, -4, _, -4, -4, _, -4, _, -5, -5, _, -5, -2, _, -1, _], 'k-hks-h-k-hks-hhk-hks-h-kskskssss', [0, 3, 7, 12]),
+    hero_zippy: theme(176, 123.5, 'square', 0.09, [0, 4, 7, 12, 7, 4, 0, 4, 2, 5, 9, 14, 9, 5, 2, 5, 4, 7, 11, 16, 11, 7, 4, 7, 12, 14, 16, 17, 19, _, 24, _],
+      [0, _, 0, _, 0, _, 0, _, 2, _, 2, _, 2, _, 2, _, 4, _, 4, _, 4, _, 4, _, 5, _, 5, _, 7, _, 7, _], 'khshkhshkhshkhshkhshkhshkskskkss', [0, 4, 7, 12, 16]),
+    hero_boomer: theme(112, 82.4, 'sawtooth', 0.09, [0, _, _, _, 0, _, 3, _, 5, _, _, _, _, _, 6, 5, 3, _, _, _, 0, _, _, _, 10, _, 8, _, 7, _, 12, _],
+      [0, _, 0, _, _, _, 0, _, -2, _, -2, _, _, _, -2, _, -4, _, -4, _, _, _, -4, _, -5, _, -5, _, -5, _, 0, _], 'k---s---k-k-s---k---s---k-k-kkss', [0, 7, 12]),
+    hero_shade: theme(126, 103.8, 'triangle', 0.2, [0, _, _, 1, _, _, 7, _, 6, _, _, 3, _, _, 1, _, 0, _, _, 8, _, 7, _, _, 13, _, 12, _, 8, _, 7, _],
+      [0, _, _, _, _, _, 0, _, 1, _, _, _, _, _, 1, _, -4, _, _, _, _, _, -4, _, -5, _, _, _, -5, _, -5, _], '--h---h---h---h-k-h---h-k-h-k-hh', [0, 1, 7, 12]),
+    hero_lily: theme(132, 130.8, 'triangle', 0.22, [7, _, 12, _, 16, _, 14, 12, 9, _, 12, _, 17, _, 16, 14, 12, _, 16, _, 19, _, 17, 16, 14, _, 11, 14, 19, _, 23, _],
+      [0, _, _, _, 7, _, _, _, 5, _, _, _, 12, _, _, _, 9, _, _, _, 4, _, _, _, 7, _, _, _, 7, _, 7, _], 'k-h-s-h-k-h-s-h-k-h-s-h-k-hhsshs', [0, 4, 7, 12, 16]),
+    hero_zap: theme(160, 116.5, 'square', 0.09, [0, 6, 12, 6, 1, 7, 13, 7, 2, 8, 14, 8, 3, 9, 15, 9, 12, _, 18, _, 12, 15, 18, 24, _, 23, _, 18, 17, 18, 19, _],
+      [0, _, _, 0, 1, _, _, 1, 2, _, _, 2, 3, _, _, 3, 0, _, 0, _, 6, _, 6, _, 5, _, 5, _, 7, _, 7, _], 'k-h-k-h-k-h-k-h-k-s-k-s-ksksssss', [0, 4, 7, 10, 12]),
+    hero_tank: theme(120, 73.4, 'sawtooth', 0.1, [0, _, 0, _, 7, _, 5, _, 3, _, 5, _, 0, _, _, _, 0, _, 0, _, 10, _, 8, _, 7, _, 8, _, 12, _, _, _],
+      [0, _, 0, _, 0, _, 0, _, 3, _, 3, _, 0, _, 0, _, -4, _, -4, _, -2, _, -2, _, -5, _, -5, _, 0, _, 0, _], 'k-k-s-k-k-k-s---k-k-s-k-k-k-ssss', [0, 3, 7, 12]),
     battle: { bpm: 148, root: 110,
       lead: [0, _, 12, _, 10, _, 7, _, 10, _, 7, 5, 7, _, _, _, 0, _, 12, _, 10, _, 7, _, 15, _, 12, 10, 12, _, _, _,
              3, _, 15, _, 12, _, 10, _, 12, 10, 7, _, 5, _, 7, _, 5, _, 7, _, 10, _, 12, _, 15, 12, 10, 7, 5, 3, 5, 7],
@@ -5066,7 +5433,11 @@
     if (nextT < ac.currentTime) nextT = ac.currentTime + 0.05;
     while (nextT < ac.currentTime + 0.22) {
       dt = nextT - ac.currentTime; n = step % tr.lead.length;
-      if (tr.lead[n] !== null) { f = tr.root * 4 * Math.pow(2, tr.lead[n] / 12); tone(track === 'menu' ? 'triangle' : 'square', f, f, sd * 1.7, track === 'menu' ? 0.2 : 0.09, dt, musG); }
+      if (tr.once && step >= tr.lead.length) {
+        if (step === tr.lead.length) { step++; tr.end.forEach(function (e) { var q = tr.root * 4 * Math.pow(2, e / 12); tone(tr.wave, q, q, 1.1, tr.vol, dt, musG); }); tone('triangle', tr.root, tr.root, 1.2, 0.4, dt, musG); noise(0.7, 0.2, 5000, 'highpass', dt, musG, 1500); }
+        return;
+      }
+      if (tr.lead[n] !== null) { f = tr.root * 4 * Math.pow(2, tr.lead[n] / 12); tone(tr.wave || (track === 'menu' ? 'triangle' : 'square'), f, f, sd * 1.7, tr.vol || (track === 'menu' ? 0.2 : 0.09), dt, musG); }
       if (tr.bass[n] !== null) { f = tr.root * Math.pow(2, tr.bass[n] / 12); tone('triangle', f, f, sd * 2.2, 0.34, dt, musG); }
       d = tr.drums.charAt(n % tr.drums.length);
       if (d === 'k') { tone('sine', 150, 45, 0.11, 0.5, dt, musG); }
@@ -5898,44 +6269,34 @@
   'use strict';
   var RR = root.RR, ui = RR.ui, I = RR.input, K = ui.kit, S = ui.screens, W = RR.W, H = RR.H;
   var INK = K.INK, GOLD = K.GOLD, WHITE = K.WHITE, DIM = K.DIM, GREEN = K.GREEN, sfx = K.sfx;
-  var NODES = [[96, 250], [208, 186], [330, 232], [444, 164], [560, 112]];
-  var ISLE = { jungle: ['#2c7a3a', '#4aa84a'], factory: ['#5a6070', '#8a92a6'], ice: ['#a8c8e0', '#e8f4ff'], sewer: ['#4a6a3a', '#7a9a4a'], volcano: ['#6a3020', '#c8502a'] };
+  var STRIPS = RR.STRIPS, GX = W / 2, GY = 142, GR = 120;   // the globe on the campaign screen
 
   function devLabel(id) { var d = I.dev(id); return d ? (d.label || id).toUpperCase() : id; }
   function saveRules() { RR.storage.set('ribbit-rumble-rules-v1', ui.rules); ui.lobby.botDiff = ui.rules.diff; }
 
-  ui.storyStart = function (mi, squad) {
-    var c = { players: squad.map(function (d, i) { return { device: d, name: 'P' + (i + 1) }; }), mission: mi, diff: ui.rules.diff, maxParts: RR.settings.perfMode ? 140 : 360 };
+  ui.storyStart = function (mi, squad, zone) {
+    var c = { players: squad.map(function (d, i) { return { device: d, name: 'P' + (i + 1) }; }), mission: mi, zone: zone | 0, diff: ui.rules.diff, maxParts: RR.settings.perfMode ? 140 : 360 };
     ui.storyCfg = c; ui.storySquad = squad.slice();
+    if (ui.storySeen === undefined) ui.storySeen = RR.stripsDone(RR.storyProgress());
     ui.story = new RR.Story(c); ui.sgame = { paused: false, cur: 0, t: 0 };
     RR.render.invalidate();
     ui.go('storygame'); RR.audio.music('story');
   };
 
-  // ------------------------------------------------------------------ map art
-  function mapBg(ctx, t, done) {
-    var i, n, x, y, a, b, k, th;
-    ctx.fillStyle = '#123a52'; ctx.fillRect(0, 0, W, H);
-    for (i = 0; i < 70; i++) { x = (RR.hash2(i, 3) * W + t * 0.1) % W; y = RR.hash2(i, 9) * H; ctx.fillStyle = 'rgba(160,220,255,0.18)'; ctx.fillRect(Math.round(x), Math.round(y + Math.sin(t * 0.03 + i) * 2), 6, 1); }
-    // dotted route the chopper follows
-    for (i = 0; i < NODES.length - 1; i++) {
-      a = NODES[i]; b = NODES[i + 1];
-      for (k = 0; k <= 20; k++) { x = a[0] + (b[0] - a[0]) * k / 20; y = a[1] + (b[1] - a[1]) * k / 20 - Math.sin(k / 20 * Math.PI) * 18; ctx.fillStyle = i < done ? '#ffd24a' : 'rgba(255,255,255,0.35)'; if (k % 2 === 0) ctx.fillRect(Math.round(x), Math.round(y), 2, 2); }
-    }
-    for (i = 0; i < NODES.length; i++) {
-      x = NODES[i][0]; y = NODES[i][1]; th = ISLE[RR.MISSIONS[i].theme] || ISLE.jungle;
-      ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(x - 40, y + 10, 80, 2);
-      RR.disc(ctx, x, y + 4, 30, '#0c2a3a'); RR.disc(ctx, x, y, 28, th[0]); RR.disc(ctx, x - 6, y - 5, 17, th[1]);
-      for (k = 0; k < 4; k++) { n = RR.hash2(i, k); ctx.fillStyle = th[0]; ctx.fillRect(Math.round(x - 20 + n * 34), Math.round(y - 10 + RR.hash2(k, i) * 16), 3, 3); }
-    }
+  // sound, music and rumble of the NEW HERO scene; t counts up from 1
+  function cineCues(hi, t, squad) {
+    var h = RR.HEROES[hi], C = RR.CINE, i;
+    function buzz(s, ms) { for (i = 0; i < squad.length; i++) I.vibrate(squad[i], s, ms); }
+    if (t === 1) { RR.audio.music('hero_' + h.id); sfx('rope'); }
+    if (t === C.reveal) { sfx('explosion'); buzz(0.9, 220); }
+    if (t === C.power) { sfx(RR.CINE_SFX[h.power]); buzz(0.5, 260); }
+    if (h.power === 'slam' && t === C.power + 30) { sfx('quake'); buzz(1, 320); }
+    if (h.power === 'strike' && (t === C.power + 28 || t === C.power + 46 || t === C.power + 64)) { sfx('explosion'); buzz(0.7, 160); }
+    if (h.power === 'thunder' && t === C.power + 40) sfx('thunder');
+    if (h.power === 'quake' && t === C.power + 44) { sfx('quake'); buzz(1, 300); }
+    if (h.power === 'dash' && t === C.power + 46) sfx('dash');
   }
-  function node(ctx, i, sel, done, t) {
-    var x = NODES[i][0], y = NODES[i][1], open = i <= done, won = i < done, r = sel ? 10 + Math.round(Math.sin(t * 0.15)) : 9;
-    RR.disc(ctx, x, y, r + 2, INK); RR.disc(ctx, x, y, r, won ? '#2c9a4a' : (open ? '#ffd24a' : '#4a5468'));
-    RR.text(ctx, String(i + 1), x + 1, y - 4, 2, won ? WHITE : INK, 0.5);
-    if (won) { ctx.fillStyle = INK; ctx.fillRect(x + 8, y - 26, 2, 20); ctx.fillStyle = '#7dff4a'; ctx.fillRect(x + 10, y - 26, 10, 6); ctx.fillStyle = '#2a7a2c'; ctx.fillRect(x + 12, y - 25, 3, 3); }
-    if (!open) { ctx.fillStyle = INK; ctx.fillRect(x - 4, y + 12, 9, 7); ctx.fillStyle = '#8fa0b8'; ctx.fillRect(x - 3, y + 13, 7, 5); ctx.fillStyle = INK; ctx.fillRect(x - 2, y + 9, 1, 4); ctx.fillRect(x + 2, y + 9, 1, 4); }
-  }
+
   function squadBox(ctx, squad, x, y) {
     var i, d, txt;
     for (i = 0; i < 4; i++) {
@@ -5969,60 +6330,103 @@
     }
   };
 
-  // ------------------------------------------------------------------ campaign map
+  // ------------------------------------------------------------------ campaign map: fly the chopper round the globe
+  function stripOpen(done) { return Math.min(done + 1, STRIPS.length); }
   S.storymap = {
     update: function (st) {
-      var prog = RR.storyProgress(), last = Math.min(prog.done, RR.MISSIONS.length - 1), nav = I.anyNav(), d, i, tx, ty;
+      var prog = RR.storyProgress(), done = RR.stripsDone(prog), open = stripOpen(done), d, i, mx = 0, my = 0, v, s;
       if (!st.init) {
-        st.init = true; st.cur = ui.storyCur === undefined ? last : Math.min(ui.storyCur, last);
-        st.hx = NODES[st.cur][0]; st.hy = NODES[st.cur][1] - 44;
-        st.squad = ui.storySquad && ui.storySquad.length ? ui.storySquad.filter(function (id) { return I.connected(id); }) : [];
+        st.init = true; st.squad = ui.storySquad && ui.storySquad.length ? ui.storySquad.filter(function (id) { return I.connected(id); }) : [];
         if (!st.squad.length) st.squad = [ui.lead];
+        if (ui.storySeen === undefined) ui.storySeen = done;
+        i = ui.storyCur === undefined ? open - 1 : Math.min(ui.storyCur, open - 1);
+        st.lib = done > ui.storySeen ? { from: ui.storySeen, t: 0 } : null;
+        st.g = RR.globeNew(st.lib ? done - 1 : i); ui.storySeen = done;
       }
-      if (nav.x) { i = Math.max(0, Math.min(last, st.cur + nav.x)); if (i !== st.cur) { st.cur = i; ui.storyCur = i; sfx('menuMove'); } }
+      st.done = done; st.open = open;
+      if (st.launch) {   // the chopper dives at the strip
+        if (++st.launch > 46) { ui.storyCur = st.g.sel; s = STRIPS[st.g.sel]; ui.storyStart(s.mi, st.squad, s.zi); }
+        return;
+      }
+      if (st.lib) {      // a strip was just freed: it turns green, then the chopper heads for the next one
+        if (++st.lib.t === 20) sfx('rescue');
+        if (st.lib.t > 100) { st.lib = null; if (done < STRIPS.length) st.g.auto = done; }
+      }
+      for (i = 0; i < st.squad.length; i++) { d = I.dev(st.squad[i]); if (!d || !d.connected) continue; v = d.st; mx += (Math.abs(v.mx) > 0.2 ? v.mx : 0) || (v.right ? 1 : 0) - (v.left ? 1 : 0); my += (Math.abs(v.my) > 0.2 ? v.my : 0) || (v.down ? 1 : 0) - (v.up ? 1 : 0); }
+      i = st.g.sel;
+      RR.globeStep(st.g, RR.clamp(mx, -1, 1), RR.clamp(my, -1, 1), open);
+      if (st.g.sel !== i && st.g.sel >= 0) { sfx('menuMove'); if (st.g.sel < open) ui.storyCur = st.g.sel; }
+      if (I.anyPressed('x')) { st.g.auto = RR.globeNext(st.g, open); sfx('confirm'); }
       if (I.anyPressed('lb') || I.anyPressed('rb')) { ui.rules.diff = RR.diffStep(ui.rules.diff, I.anyPressed('lb') ? -1 : 1); saveRules(); sfx('menuMove'); }
-      if (I.anyPressed('y')) { sfx('confirm'); ui.go('storyheroes'); return; }
+      if (I.anyPressed('y')) { sfx('confirm'); ui.storySquad = st.squad.slice(); ui.go('storyheroes'); return; }
       d = I.anyPressed('b');
       if (d) { i = st.squad.indexOf(d); if (i > 0) { st.squad.splice(i, 1); sfx('back'); } else { sfx('back'); ui.storySquad = null; ui.go('main'); return; } }
       d = I.anyPressed('a') || I.anyPressed('start');
       if (d) {
         if (st.squad.indexOf(d) < 0) { if (st.squad.length < 4) { st.squad.push(d); sfx('join'); I.vibrate(d, 0.4, 130); } }
-        else { sfx('confirm'); ui.storyCur = st.cur; ui.storyStart(st.cur, st.squad); return; }
+        else if (st.g.sel >= 0 && st.g.sel < open) { st.launch = 1; st.lib = null; sfx('strike'); I.vibrate(d, 0.6, 300); }
+        else { sfx('empty'); st.nope = 40; }
       }
-      // the chopper flies to the chosen mission
-      tx = NODES[st.cur][0]; ty = NODES[st.cur][1] - 44;
-      st.vx = (tx - st.hx) * 0.06; st.hx += st.vx; st.hy += (ty - st.hy) * 0.06;
-      if ((ui.t % 9) === 0) sfx('rotor', 0.45);
+      if (st.nope > 0) st.nope--;
+      if ((ui.t % 9) === 0) sfx('rotor', 0.35 + Math.min(0.4, Math.abs(st.g.vx) * 0.3));
     },
     draw: function (ctx, st) {
-      var prog = RR.storyProgress(), m, i, best, t = ui.t, d = ui.rules.diff, sd;
+      var prog, m, i, best, t = ui.t, d = ui.rules.diff, sd, g = st.g, s, k, z, bob, name, col;
       if (!st.init) return;
-      mapBg(ctx, t, prog.done);
-      for (i = 0; i < NODES.length; i++) node(ctx, i, i === st.cur, prog.done, t);
-      RR.drawHeli(ctx, st.hx, st.hy + Math.sin(t * 0.07) * 2, { t: t, tilt: RR.clamp(st.vx * 0.04, -0.25, 0.25), dir: 1, scale: 0.5 });
-      RR.text(ctx, 'OPERATION LILYPAD', W / 2, 8, 4, GOLD, 0.5, INK);
-      m = RR.MISSIONS[st.cur]; best = prog.best[m.id]; sd = RR.storyDiff(d);
+      prog = RR.storyProgress();
+      ctx.fillStyle = '#070b18'; ctx.fillRect(0, 0, W, H);
+      for (i = 0; i < 90; i++) { k = (((i * 137.5) % 720 - g.lon * 2) % 720 + 720) % 720; ctx.fillStyle = (i + (t >> 4)) % 9 ? 'rgba(200,220,255,0.5)' : '#ffffff'; if (k < W) ctx.fillRect(Math.round(k), Math.round(((i * 223.7) % H + g.lat * 1.2 + H) % H), i % 7 ? 1 : 2, i % 7 ? 1 : 2); }
+      k = st.launch ? st.launch / 46 : 0; z = 1 + k * k * 3.2;
+      RR.drawGlobe(ctx, g, GX, GY, GR * z, { t: t, done: st.done, open: st.open, lib: st.lib, sel: g.sel, target: st.launch || st.done >= STRIPS.length ? -1 : st.done });
+      // the chopper and its shadow on the ground
+      bob = Math.sin(t * 0.07) * 2;
+      ctx.globalAlpha = 0.35; ctx.fillStyle = '#000000'; ctx.fillRect(GX - 16 + 5, GY + 8, 32, 4); ctx.fillRect(GX - 10 + 5, GY + 6, 20, 8); ctx.globalAlpha = 1;
+      RR.drawHeli(ctx, GX, GY - 20 + bob + k * 22, { t: t, tilt: RR.clamp(g.tilt, -0.28, 0.28) * 1, dir: g.dir, scale: 0.62 * (1 + k * 1.4) });
+      if (st.launch) { ctx.globalAlpha = RR.clamp((st.launch - 26) / 20, 0, 1); ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; return; }
+
+      RR.text(ctx, 'OPERATION', 12, 10, 2, WHITE, 0, INK); RR.text(ctx, 'LILYPAD', 12, 26, 3, GOLD, 0, INK);
+      RR.text(ctx, 'FREE STRIPS', W - 12, 10, 1, DIM, 1); RR.text(ctx, st.done + '/' + STRIPS.length, W - 12, 20, 3, GREEN, 1, INK);
+      for (i = 0; i < STRIPS.length; i++) { ctx.fillStyle = i < st.done ? '#5cd64c' : (i < st.open ? GOLD : '#5c2c38'); ctx.fillRect(W - 12 - (STRIPS.length - i) * 9, 44, 7, 5); }
+      if (st.lib && st.lib.t > 20) RR.text(ctx, STRIPS[st.done - 1].zi === RR.MISSIONS[STRIPS[st.done - 1].mi].zones.length - 1 ? STRIPS[st.done - 1].land + ' IS FREE!' : 'STRIP LIBERATED!', W / 2, 62, 3, GREEN, 0.5, INK);
+
       K.panel(ctx, 10, 268, 620, 72);
-      RR.text(ctx, 'MISSION ' + (st.cur + 1) + ': ' + m.name, 20, 274, 2, WHITE, 0, INK);
-      RR.text(ctx, m.brief[0], 20, 290, 1, '#c8d4e8', 0);
-      RR.text(ctx, (st.cur < prog.done ? 'LIBERATED' + (best ? '   BEST ' + (best / 60).toFixed(1) + 'S' : '') : 'NOT LIBERATED YET') + '   ' + m.zones.length + ' ZONES', 20, 300, 1, st.cur < prog.done ? GREEN : GOLD, 0);
+      s = g.sel >= 0 ? STRIPS[g.sel] : null; sd = RR.storyDiff(d);
+      if (s) {
+        m = RR.MISSIONS[s.mi]; best = prog.best[m.id];
+        name = g.sel < st.done ? 'LIBERATED' : (g.sel < st.open ? 'READY FOR THE DROP' : 'HELD BY THE TOADS'); col = g.sel < st.done ? GREEN : (g.sel < st.open ? GOLD : '#ff6070');
+        RR.text(ctx, m.name, 20, 274, 2, g.sel < st.open ? WHITE : '#a8909a', 0, INK);
+        RR.text(ctx, s.land + '   STRIP ' + (s.zi + 1) + ' OF ' + m.zones.length + (best ? '   BEST ' + (best / 60).toFixed(1) + 'S' : ''), 20, 290, 1, '#c8d4e8', 0);
+        RR.text(ctx, g.sel < st.open ? name : name + ' - FREE THE STRIP BEFORE IT FIRST', 20, 300, 1, st.nope && (t & 4) ? WHITE : col, 0);
+      } else { RR.text(ctx, 'OPEN WATER', 20, 274, 2, DIM, 0, INK); RR.text(ctx, 'FLY OVER A STRIP OF LAND TO CHOOSE IT. X FLIES THERE FOR YOU.', 20, 292, 1, st.nope && (t & 4) ? WHITE : DIM, 0); }
       RR.text(ctx, 'TOADS: ', 400, 274, 1, DIM, 0); RR.text(ctx, '< ' + RR.DIFFS[d] + ' >', 440, 274, 1, RR.DIFF_COLORS[d], 0);
       RR.text(ctx, 'SQUAD LIVES ' + sd.lives + ' +2 PER EXTRA FROG', 400, 286, 1, DIM, 0);
       RR.text(ctx, 'HEROES ' + prog.heroes + '/' + RR.HEROES.length, 400, 298, 1, DIM, 0);
       squadBox(ctx, st.squad, 20, 312);
       if (st.squad.length < 4) RR.text(ctx, 'MORE FROGS: PRESS A', 330, 318, 1, (t & 32) ? GREEN : DIM, 0);
-      K.hint(ctx, 'LEFT/RIGHT: MISSION   A: GO   LB/RB: TOAD LEVEL   Y: HEROES   B: BACK (OR LEAVE THE SQUAD)');
+      K.hint(ctx, 'STICK: FLY   A: DROP IN   X: NEXT STRIP   LB/RB: TOAD LEVEL   Y: HEROES   B: BACK');
     }
   };
 
   // ------------------------------------------------------------------ heroes roster
   S.storyheroes = {
-    update: function () { if (I.anyPressed('b') || I.anyPressed('a') || I.anyPressed('y')) { sfx('back'); ui.go('storymap'); } },
-    draw: function (ctx) {
+    update: function (st) {
+      var nav = I.anyNav(), n = RR.storyProgress().heroes, i;
+      if (st.cine) {   // watching a hero's entrance again
+        st.cine.t++; cineCues(st.cine.hi, st.cine.t, [ui.lead]);
+        if (st.cine.t >= RR.CINE.life || (st.cine.t > 12 && (I.anyPressed('a') || I.anyPressed('b')))) { st.cine = null; RR.audio.music('menu'); }
+        return;
+      }
+      if (nav.x || nav.y) { i = st.cur + nav.x + nav.y * 2; if (i >= 0 && i < RR.HEROES.length) { st.cur = i; sfx('menuMove'); } }
+      if (I.anyPressed('a')) { if (st.cur < n) st.cine = { hi: st.cur, t: 0 }; else sfx('empty'); return; }
+      if (I.anyPressed('b') || I.anyPressed('y')) { sfx('back'); ui.go('storymap'); }
+    },
+    draw: function (ctx, st) {
       var prog = RR.storyProgress(), i, Hh, x, y, open, c;
+      if (st.cine) { RR.drawHeroCine(ctx, st.cine.hi, st.cine.t, prog.heroes); return; }
       K.title(ctx, 'THE SQUAD');
       for (i = 0; i < RR.HEROES.length; i++) {
         Hh = RR.HEROES[i]; x = 18 + (i % 2) * 308; y = 48 + Math.floor(i / 2) * 70; open = i < prog.heroes; c = RR.COLORS[Hh.color];
+        if (i === st.cur) { ctx.fillStyle = (ui.t & 16) ? GOLD : WHITE; ctx.fillRect(x - 2, y - 2, 300, 66); }
         K.panel(ctx, x, y, 296, 62);
         if (open) {
           K.bigFrog(ctx, x + 30, y + 54, 3, { dir: 1, color: Hh.color, skin: Hh.skin, hat: Hh.hat, pose: 'idle', t: ui.t + i * 20, item: RR.WEAPONS[Hh.gun] });
@@ -6037,14 +6441,14 @@
           RR.text(ctx, 'TO UNLOCK THIS HERO', x + 64, y + 42, 1, DIM, 0);
         }
       }
-      K.hint(ctx, 'EVERY FROG YOU FREE: +1 LIFE AND YOU BECOME A NEW HERO.   B: BACK');
+      K.hint(ctx, 'FREE CAGED FROGS TO UNLOCK HEROES.   A: WATCH THE ENTRANCE   B: BACK');
     }
   };
 
   // ------------------------------------------------------------------ the mission
   var SPAUSE = [
     { label: 'RESUME', act: function () { ui.sgame.paused = false; } },
-    { label: 'RESTART MISSION', act: function () { ui.storyStart(ui.story.mi, ui.storySquad); } },
+    { label: 'RESTART MISSION', act: function () { ui.storyStart(ui.story.mi, ui.storySquad, ui.story.startZone); } },
     { label: 'QUIT TO MAP', act: function () { ui.story = null; ui.go('storymap'); } }
   ];
   function squadPressed(name) { var sq = ui.storySquad || [], i; for (i = 0; i < sq.length; i++) if (I.pressed(sq[i], name)) return sq[i]; return null; }
@@ -6057,6 +6461,12 @@
         if (I.anyPressed('b') || I.anyPressed('start')) { g.paused = false; sfx('back'); return; }
         K.listUpdate(g, SPAUSE); return;
       }
+      if (s.cine) {   // NEW HERO: full screen, own music, the fight is frozen
+        if (s.cine.t > RR.CINE.skip && s.cine.t < RR.CINE.life - 15 && (squadPressed('a') || squadPressed('start'))) s.cine.t = RR.CINE.life - 15;
+        i = s.cine; s.update(null);
+        if (s.cine === i) cineCues(i.hi, i.t, ui.storySquad); else if (!s.cine) RR.audio.music('story');
+        return;
+      }
       if (I.anyPressed('start') && s.state !== 'won' && s.state !== 'failed' && s.state !== 'brief') { g.paused = true; g.cur = 0; sfx('confirm'); return; }
       if (s.state === 'brief' && ((g.t > 30 && (squadPressed('a') || squadPressed('start'))) || s.timer > 900)) { sfx('confirm'); s.go(); }
       s.update(function (k) { var dv = I.dev(s.cfg.players[k].device); return dv && dv.connected ? dv.st : null; });
@@ -6067,10 +6477,10 @@
       w.rumbleQ.length = 0;
       if (s.state === 'won' && s.timer > 80) {
         if (s.timer === 81) RR.audio.music('menu');
-        if (I.anyPressed('a')) { sfx('confirm'); ui.storyCur = Math.min(s.mi + 1, RR.MISSIONS.length - 1); ui.story = null; ui.go(s.mi === RR.MISSIONS.length - 1 ? 'storyend' : 'storymap'); }
+        if (I.anyPressed('a')) { sfx('confirm'); ui.storyCur = undefined; ui.story = null; ui.go(s.mi === RR.MISSIONS.length - 1 ? 'storyend' : 'storymap'); }
       }
       if (s.state === 'failed' && s.timer > 60) {
-        if (I.anyPressed('a')) { sfx('confirm'); ui.storyStart(s.mi, ui.storySquad); return; }
+        if (I.anyPressed('a')) { sfx('confirm'); ui.storyStart(s.mi, ui.storySquad, s.zone); return; }
         if (I.anyPressed('b')) { sfx('back'); ui.story = null; ui.go('storymap'); }
       }
     },
@@ -6078,6 +6488,7 @@
       var s = ui.story, g = ui.sgame, i, k, y, Hh;
       if (!s) return;
       RR.render.world(ctx, s);
+      if (s.cine) RR.drawHeroCine(ctx, s.cine.hi, s.cine.t, s.cine.n);
       if (s.state === 'brief') {
         ctx.fillStyle = 'rgba(6,10,20,0.72)'; ctx.fillRect(0, 0, W, H);
         RR.text(ctx, 'MISSION ' + (s.mi + 1), W / 2, 42, 2, DIM, 0.5, INK);
@@ -6102,12 +6513,12 @@
         RR.text(ctx, s.mission.name + ' IS LIBERATED', W / 2, 168, 2, WHITE, 0.5, INK);
         RR.text(ctx, 'TIME ' + (s.stats.ticks / 60).toFixed(1) + 'S    TOADS ' + s.stats.kills + '    FROGS FREED ' + s.stats.rescued + '    LIVES LEFT ' + s.lives, W / 2, 196, 1, GOLD, 0.5, INK);
         for (i = 0; i < s.stats.unlocked.length; i++) { Hh = RR.HEROES[s.stats.unlocked[i]]; RR.text(ctx, 'NEW HERO: ' + Hh.name + ' - ' + Hh.powerName, W / 2, 214 + i * 12, 1, RR.COLORS[Hh.color].light, 0.5, INK); }
-        if (s.timer > 80) RR.text(ctx, 'A: ' + (s.mi === RR.MISSIONS.length - 1 ? 'THE END' : 'BACK TO THE MAP'), W / 2, 300, 3, (ui.t & 16) ? GOLD : WHITE, 0.5, INK);
+        if (s.timer > 80) RR.text(ctx, 'A: ' + (s.mi === RR.MISSIONS.length - 1 ? 'THE END' : 'BACK TO THE GLOBE'), W / 2, 300, 3, (ui.t & 16) ? GOLD : WHITE, 0.5, INK);
       } else if (s.state === 'failed') {
         ctx.fillStyle = 'rgba(30,6,10,' + Math.min(0.7, s.timer / 40) + ')'; ctx.fillRect(0, 0, W, H);
         RR.text(ctx, 'MISSION FAILED', W / 2, 120, 5, '#ff6070', 0.5, INK);
         RR.text(ctx, 'THE SQUAD IS OUT OF LIVES', W / 2, 162, 2, WHITE, 0.5, INK);
-        if (s.timer > 60) RR.text(ctx, 'A: TRY AGAIN    B: BACK TO THE MAP', W / 2, 220, 2, (ui.t & 16) ? GOLD : WHITE, 0.5, INK);
+        if (s.timer > 60) RR.text(ctx, 'A: TRY THIS ZONE AGAIN    B: BACK TO THE MAP', W / 2, 220, 2, (ui.t & 16) ? GOLD : WHITE, 0.5, INK);
       }
       if (g.paused) {
         ctx.fillStyle = 'rgba(10,14,22,0.7)'; ctx.fillRect(0, 0, W, H);
